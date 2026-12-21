@@ -2,3 +2,6 @@
 *.json.bak
 *.xlsx
 __pycache__/
+*.sqlite3
+*.sqlite3-*
+dist/
