@@ -39,11 +39,9 @@ TRANSLATIONS = {
     '拒稿日期': 'Rejection date',
     '录用日期': 'Acceptance date',
     '打开页面': 'Open page',
-    '撤回': 'Undo',
-    '已保存': 'Saved',
-    '等待保存…': 'Saving soon…',
-    '未保存 · 请检查输入': 'Not saved · Check input',
-    '未保存 · 请检查文件': 'Not saved · Check file',
+    '查找': 'Find',
+    '无匹配': 'No matches',
+    '请先保存': 'Save first',
     '撤回步数': 'Undo steps',
     '清空所有撤回历史': 'Clear all undo history',
     '清空所有日志的撤回记录？日志内容不会改变，此操作无法撤销。': 'Clear undo history for all logs? Your submissions will stay intact. This cannot be undone.',
@@ -169,13 +167,27 @@ EXPORT_NAMES = ("Yearly", "Monthly", "Daily")
 EVENT_NAMES = {"投稿":"Submitted", "拒稿":"Rejected", "录用":"Accepted"}
 FORMATS = ("%Y","%Y.%m","%Y.%m.%d")
 ACTIONS = ("显示空列","压缩空列","刷新","打开日志","导出为 Excel","设置")
+OPTION_NAMES = dict(zip(VIEWS + ACTIONS, (
+    "yearly", "monthly", "daily", "show_empty_columns", "compact_empty_columns",
+    "refresh", "open_log", "export_excel", "settings")))
 CONFIG = Path(os.environ.get("APPDATA",Path.home())) / "SubmissionViewer" / "settings.json"
+
+
+def option_keys(obj, names):
+    """Keep localized menu labels out of the settings file's keys."""
+    result = obj.copy()
+    for group in ("views", "global", "visible"):
+        if group in obj:
+            result[group] = {names.get(k, k): v for k, v in obj[group].items()}
+    if "order" in obj:
+        result["order"] = [names.get(k, k) for k in obj["order"]]
+    return result
 
 
 def save_preferences(obj):
     CONFIG.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=CONFIG.parent,delete=False) as f:
-        json.dump(obj,f,ensure_ascii=False,indent=2)
+        json.dump(option_keys(obj, OPTION_NAMES),f,ensure_ascii=False,indent=2)
     os.replace(f.name,CONFIG)
 
 
@@ -192,7 +204,7 @@ def latest_log():
 
 def preferences():
     try:
-        obj = json.loads(CONFIG.read_text("utf-8"))
+        obj = option_keys(json.loads(CONFIG.read_text("utf-8")), {v:k for k,v in OPTION_NAMES.items()})
         if isinstance(obj["order"],list) and "打开日志" not in obj["order"] and "刷新" in obj["order"]:
             obj["order"].insert(obj["order"].index("刷新")+1,"打开日志")
             obj["global"]["打开日志"]=True
@@ -200,32 +212,46 @@ def preferences():
             all(type(obj["global"][k]) is bool for k in ACTIONS) and
             all(len(obj["views"][k])==2 and all(type(x) is bool for x in obj["views"][k]) for k in VIEWS)):
             return obj
-    except (OSError,ValueError,KeyError,TypeError):
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):
         pass
     return {"order":list(ACTIONS),"global":{k:i>=2 for i,k in enumerate(ACTIONS)},
             "views":{"日":[False,True],"月":[True,False],"年":[True,False]}}
 
 
 INK, TEAL, BG = "#19334a", "#006e65", "#f1f5f8"
+UNSAVED = "#d12432"
+SELECTION_WIDTH = 2
 FONT = "Microsoft YaHei UI"
 
 
 KEYS = ("id", "date", "journal", "title", "url")
 
 
-STATUS = ("拒稿日期", "录用日期")
+STATUS = {"rejection_date": "拒稿", "acceptance_date": "录用"}
+DATE_KEYS = {kind: key for key, kind in STATUS.items()}
+LEGACY_DATES = {kind+"日期": key for kind, key in DATE_KEYS.items()}
 COLORS = {"投稿": ("#dfedff","#1959a5"), "拒稿": ("#ffe4e5","#ae3444"),
           "录用": ("#d9f5e5","#137349")}
 
 
 def parse(raw):
-    data = json.loads(raw.decode("utf-8-sig"))
+    return parse_records(json.loads(raw.decode("utf-8-sig")))
+
+
+def parse_records(data):
+    """Normalize old log entries and undo steps before validating or writing them."""
     if not isinstance(data, list):
         raise ValueError(tr("需要 JSON 数组"))
     rows = []
     for i, d in enumerate(data):
         if not isinstance(d, dict) or not all(isinstance(v, str) for v in d.values()):
             raise ValueError(f"Record {i+1} must contain text fields." if EN else f"第 {i+1} 条记录的字段应为文本")
+        for old, key in LEGACY_DATES.items():
+            if old in d:
+                if key in d and d[key] != d[old]:
+                    raise ValueError(f"Record {i+1}: {old} and {key} disagree." if EN
+                                     else f"第 {i+1} 条记录的 {old} 和 {key} 不一致。")
+                d[key] = d.pop(old)
         if not d.get("id","").strip() or not d.get("date","").strip():
             raise ValueError("Missing ID or date" if EN else "缺少 ID 或日期")
         d.setdefault("journal","")
@@ -357,8 +383,8 @@ def write_record(path, raw, data, limit, index=None, record=None):
                 action = "edit"
                 updated[index] = record
 
-        new_raw = (json.dumps(updated, ensure_ascii=False, indent=2)+"\n").encode()
-        parsed, rows = parse(new_raw)
+        parsed, rows = parse_records(updated)
+        new_raw = (json.dumps(parsed, ensure_ascii=False, indent=2)+"\n").encode()
         digest = hashlib.sha256(new_raw).digest()
         if undoing:
             # The initial JSON may have used different whitespace or omitted fields.
@@ -387,7 +413,6 @@ class Viewer(tk.Tk):
         self.undo_count = 0
         self.save_job = None
         self.filling = False
-        self.status_key = ""
         global EN
         EN = self.options.get("language","en") != "zh"
         state = self.options.get("session",{}) if self.options.get("remember",True) else {}
@@ -402,10 +427,23 @@ class Viewer(tk.Tk):
         self.rows = []
         top = tk.Frame(self, bg=BG, padx=16, pady=5)
         top.pack(fill="x")
-        self.undo_button = ttk.Button(top, text=tr("撤回"), command=self.undo)
-        self.undo_button.pack(side="right")
-        self.save_status = tk.Label(top, bg=BG, font=(FONT, 10))
-        self.save_status.pack(side="right", padx=12)
+        self.find_bar = tk.Frame(top, bg=BG)
+        self.find_label = tk.Label(self.find_bar, bg=BG, fg=INK)
+        self.find_label.pack(side="left", padx=6)
+        self.query = tk.StringVar()
+        self.find_entry = ttk.Entry(self.find_bar, width=28, textvariable=self.query, cursor="xterm")
+        self.find_entry.pack(side="left")
+        self.find_count = tk.Label(self.find_bar, bg=BG, fg=TEAL, width=10, anchor="w")
+        self.find_count.pack(side="left", padx=(8, 0))
+        self.query.trace_add("write", lambda *_: self.find(0))
+        self.bind("<Control-f>", self.open_find)
+        self.bind("<Escape>", self.close_find)
+        for key in ("Return", "KP_Enter"):
+            self.find_entry.bind(f"<{key}>", lambda e: self.find(-1 if e.state & 1 else 1))
+        # Editing a query must never undo a submission.
+        self.find_entry.bind("<Control-z>", lambda e: "break")
+        top.configure(height=self.find_entry.winfo_reqheight()+10)
+        top.pack_propagate(False)
         self.by_month = bool(state.get("by_month",False))
         self.starts = []
         self.period = tk.Label(top, text=datetime.now().strftime("%Y" if EN else "%Y年"),
@@ -455,11 +493,11 @@ class Viewer(tk.Tk):
         for key,label,row,col,span,width in [
                 ("id","ID",0,0,1,6), ("date","投稿日期",0,2,1,13),
                 ("journal","期刊",0,4,1,14), ("title","标题",1,0,5,20),
-                ("url","链接",2,0,5,20), (STATUS[0],"拒稿日期",0,6,1,12),
-                (STATUS[1],"录用日期",0,8,1,12)]:
+                ("url","链接",2,0,5,20), ("rejection_date","拒稿日期",0,6,1,12),
+                ("acceptance_date","录用日期",0,8,1,12)]:
             if key in STATUS:
                 flag = self.flags[key] = tk.BooleanVar()
-                color = COLORS[key[:2]][1]
+                color = COLORS[STATUS[key]][1]
                 caption = tk.Checkbutton(form,text=label,variable=flag,bg="white",
                     fg=color,activeforeground=color,disabledforeground=color,
                     command=lambda k=key:self.mark(k))
@@ -477,7 +515,9 @@ class Viewer(tk.Tk):
         self.pairs = []
         self.lines = ttk.Frame(sheet)
         self.lines.pack(fill="x")
-        self.fields["url"].bind("<Control-Button-1>",self.browse)
+        url = self.fields["url"]
+        url.value.trace_add("write", self.link_cursor)
+        url.bind("<Control-Button-1>",self.browse)
         self.bind("<Control-s>",lambda e:self.leave())
         self.bind("<Control-z>",self.undo)
         self.protocol("WM_DELETE_WINDOW",self.close_viewer)
@@ -547,6 +587,86 @@ class Viewer(tk.Tk):
                 self.extra.yview_scroll(-int(event.delta/120*36),"units")
                 return "break"
             widget=getattr(widget,"master",None)
+
+    def open_find(self, event=None):
+        if not self.find_bar.winfo_manager():
+            self.find_bar.pack(side="right")
+        self.find_entry.focus_set()
+        self.find_entry.selection_range(0, "end")
+        self.find_entry.icursor("end")
+        return "break"
+
+    def close_find(self, event=None):
+        if self.find_bar.winfo_manager():
+            if self.focus_get() is self.find_entry:
+                self.canvas.focus_set()
+            self.find_bar.pack_forget()
+            self.query.set("")
+            return "break"
+
+    def update_matches(self):
+        """List submissions in grid order, preferring the card that matched."""
+        query = self.query.get().strip().casefold()
+        hits = {}
+        if query:
+            for row, rect in self.targets.values():
+                date, kind, ident, _, _, _, index = row
+                if index in hits:
+                    continue
+                terms = [kind, EVENT_NAMES[kind], date.strftime("%Y-%m-%d"), date.strftime("%Y.%m.%d")]
+                if kind == "投稿":
+                    terms.append("#"+ident)
+                    for key, value in self.data[index].items():
+                        if key not in STATUS:
+                            terms.append(value)
+                        if key not in self.fields:
+                            terms.append(key)
+                if any(query in text.casefold() for text in terms):
+                    hits[index] = (row, rect)
+        self.matches = list(hits.values())
+        self.update_match_count()
+
+    def update_match_count(self):
+        pos = next((i for i, (row, _) in enumerate(self.matches) if row[-1] == self.current), -1)
+        count = f"{pos+1} / {len(self.matches)}" if self.matches else tr("无匹配")
+        self.find_count.configure(text=count if self.query.get().strip() else "",
+                                  fg=TEAL if self.matches else UNSAVED)
+        return pos
+
+    def find(self, step):
+        if not step:
+            self.update_matches()
+        if self.query.get().strip() and not self.leave(quiet=True):
+            self.find_count.configure(text=tr("请先保存"), fg=UNSAVED)
+            return "break"
+        if self.matches:
+            pos = self.update_match_count() if step else -1
+            target = 0 if step >= 0 else -1
+            if pos >= 0:
+                target = (pos + step) % len(self.matches)
+            row, rect = self.matches[target]
+            self.delete_target = None
+            if self.current != row[-1] or self.kind != row[1]:
+                self.show(row, rect)
+            self.reveal_selection()
+        return "break"
+
+    def reveal_selection(self):
+        """Scroll just far enough to see the selection beyond the frozen headers."""
+        c = self.canvas
+        left, top, right, bottom = c.bbox(self.selected)
+        pinned = self.options.get("pin_ids", True)
+        header = "id_header" in c.gettags(self.selected)
+        axes = [(top, bottom, c.canvasy(0), c.winfo_height(), self.region[3],
+                 40 if self.options.get("pin_dates", True) else 0, c.yview_moveto)]
+        if not (pinned and header):
+            axes.append((left, right, c.canvasx(0), c.winfo_width(), self.region[2],
+                         self.id_width if pinned else 0, c.xview_moveto))
+        for start, end, origin, size, total, inset, move in axes:
+            if start < origin + inset or end-start > size-inset:
+                move((start-inset)/total)
+            elif end > origin + size:
+                move((end-size)/total)
 
     @staticmethod
     def record_key(record):
@@ -624,7 +744,7 @@ class Viewer(tk.Tk):
                     w.config(text=tr(w.translation_key))
                 visit(w)
         visit(self)
-        self.set_status(self.status_key)
+        self.find_label.config(text=tr("查找"))
         self.minsize(930 if EN else 760,530)
 
     def header(self,event):
@@ -733,35 +853,43 @@ class Viewer(tk.Tk):
     def new_record(self, rect=None):
         # A flush may rebuild the canvas. Keep the logical target, not its Tk ID.
         cell = self.empty_cells.get(rect)
-        plus = rect is not None and cell is None
         if not self.leave():
             return
-        if cell is not None:
-            rect = next((r for r, value in self.empty_cells.items() if value == cell), None)
-        elif plus:
-            rect = next((r for r in self.canvas.find_withtag("empty")
-                         if "id_header" in self.canvas.gettags(r)), None)
-        if self.selected:
-            self.canvas.itemconfigure(self.selected,outline="")
-        self.canvas.delete("draft")
-        self.selected = None
         self.draft_cell = cell
-        if rect:
-            x,y,x2,y2 = self.canvas.coords(rect)
-            self.canvas.create_rectangle(x+2,y+2,x2-2,y2-2,outline=TEAL,width=2,
-                                         tags="draft",state="disabled")
-            if "id_header" in self.canvas.gettags(rect):
-                self.canvas.addtag_withtag("id_header","draft")
-            else:
-                self.canvas.tag_lower("draft","id_header")
         self.current = None
         ident = cell[0] if cell else ""
         number = max((int(x) for x in self.ids if x.isdecimal()),default=0)+1
         self.defaults = {"id":ident or str(number), "date":datetime.now().date().isoformat()}
         self.draft = True
         self.kind = "投稿"
+        self.select_draft()
         self.fill()
         self.fields["journal"].focus_set()
+
+    @staticmethod
+    def card_bounds(x, y, right, bottom):
+        # The one-pixel grid lies at x/y and right/bottom. Tk excludes the far
+        # edges of a fill, so leave exactly one selection stroke on each side.
+        return (x+1+SELECTION_WIDTH, y+1+SELECTION_WIDTH,
+                right-SELECTION_WIDTH, bottom-SELECTION_WIDTH)
+
+    def outline_cell(self, bounds, header=False):
+        c = self.canvas
+        c.delete("selection")
+        x, y, right, bottom = bounds
+        half = SELECTION_WIDTH / 2
+        self.selected = c.create_rectangle(x-half, y-half, right+half, bottom+half,
+            outline=TEAL, width=SELECTION_WIDTH, tags="selection", state="disabled")
+        c.tag_lower(self.selected, "date_header" if header else "id_header")
+        if header:
+            c.addtag_withtag("id_header", self.selected)
+        self.set_pending(self.snapshot() != self.clean)
+        self.update_match_count()
+
+    def select_draft(self):
+        rect = next((r for r, cell in self.empty_cells.items() if cell == self.draft_cell), self.plus_rect)
+        self.outline_cell(self.card_bounds(*self.canvas.coords(rect)), rect == self.plus_rect)
+        self.reveal_selection()
 
     def next_view(self,event=None):
         self.mode.set((self.mode.get()+1)%3)
@@ -914,7 +1042,7 @@ class Viewer(tk.Tk):
             action = tr("删除本次投稿及关联的结果记录")
         else:
             replacement = record.copy()
-            replacement.pop(self.kind+"日期")
+            replacement.pop(DATE_KEYS[self.kind])
             action = "Remove only the decision date and keep the submission" if EN else "只删除"+self.kind+"日期，保留投稿记录"
         if self.options.get("confirm_delete",True) and not messagebox.askyesno(
                 tr("确认删除"), f"{action}{'?' if EN else '？'}\n\n#{record['id']}   {record['date']}\n{record['journal']}",
@@ -929,6 +1057,7 @@ class Viewer(tk.Tk):
     def switch(self):
         self.apply_defaults()
         self.draw(focus=self.current, preserve=True)
+        self.reveal_selection()
         self.update_period()
 
     def settings(self):
@@ -1010,7 +1139,6 @@ class Viewer(tk.Tk):
                 messagebox.showerror(tr("设置未保存"),str(exc),parent=win)
                 return
             self.undo_count = 0
-            self.set_status(self.status_key)
             clear_button.state(["disabled"])
 
         clear_button = ttk.Button(history,text=tr("清空所有撤回历史"),command=clear_history)
@@ -1143,23 +1271,28 @@ class Viewer(tk.Tk):
         record = self.data[i].copy()
         if checked == (key in record):
             return
+        label = STATUS[key]+"日期"
         try:
             if checked:
                 other = next((k for k in STATUS if k in record), None)
-                if other and not messagebox.askyesno(tr("更改结果"), f"Replace {tr(other)} with {tr(key)}?" if EN else f"用{key}替换已有的{other}？"):
-                    return
-                date = askstring(tr("已"+key[:2]), tr(key)+" (YYYY-MM-DD)",
+                if other:
+                    previous = STATUS[other]+"日期"
+                    question = (f"Replace {tr(previous)} with {tr(label)}?" if EN
+                                else f"用{label}替换已有的{previous}？")
+                    if not messagebox.askyesno(tr("更改结果"), question):
+                        return
+                date = askstring(tr("已"+STATUS[key]), tr(label)+" (YYYY-MM-DD)",
                                  initialvalue=datetime.now().strftime("%Y-%m-%d"), parent=self)
                 if date is None:
                     return
                 if other:
                     del record[other]
                 record[key] = datetime.strptime(date.strip().replace(".", "-"), "%Y-%m-%d").strftime("%Y-%m-%d")
-            elif messagebox.askyesno(tr("取消标记"), f"Remove the {tr(key).lower()} and its card?" if EN else f"删除本次投稿的{key}及对应卡片？"):
+            elif messagebox.askyesno(tr("取消标记"), f"Remove the {tr(label).lower()} and its card?" if EN else f"删除本次投稿的{label}及对应卡片？"):
                 record.pop(key)
             else:
                 return
-            self.commit(i, record, kind=key[:2] if checked else "投稿")
+            self.commit(i, record, kind=STATUS[key] if checked else "投稿")
         except SAVE_ERRORS as exc:
             messagebox.showerror(tr("未保存"), str(exc))
 
@@ -1189,9 +1322,9 @@ class Viewer(tk.Tk):
             self.undo_count = 0
             messagebox.showwarning(tr("无法读取撤回历史"), str(exc))
         if path == self.path and raw == self.raw:
-            self.set_status(self.status_key)
             return
         if path != self.path:
+            self.close_find()
             self.manual_widths.clear(); self.manual_heights.clear()
             self.id_width = 90
         self.path, self.raw, self.data, self.rows = path, raw, data, rows
@@ -1230,7 +1363,7 @@ class Viewer(tk.Tk):
                 for key in STATUS:
                     value=self.data[row[-1]].get(key)
                     if value:
-                        events.append((datetime.strptime(value,"%Y-%m-%d"),key[:2],*row[1:]))
+                        events.append((datetime.strptime(value,"%Y-%m-%d"),STATUS[key],*row[1:]))
             self.events=sorted(events,key=lambda r:r[0])
         cache_key=(mode,self.empty.get())
         if cache_key not in self.view_cache:
@@ -1285,7 +1418,7 @@ class Viewer(tk.Tk):
                 c.create_rectangle(0,y,self.id_width,y+h,fill="#f5f9fc",outline="#e1e9ef",tags="id_header")
                 c.create_text(self.id_width/2,y+h/2,text="#"+ident,tags="id_header",fill=INK,font=(FONT,13,"bold"))
             else:
-                c.create_rectangle(0,y,self.id_width,y+h,fill="#f5f9fc",outline="#e1e9ef",tags=("empty","id_header"))
+                self.plus_rect = c.create_rectangle(0,y,self.id_width,y+h,fill="#f5f9fc",outline="#e1e9ef",tags=("empty","id_header"))
                 c.create_text(self.id_width/2,y+h/2,text="＋",tags="id_header",fill=TEAL,font=(FONT,16),state="disabled")
             c.create_line(0,y+h-1,self.id_width,y+h-1,fill="#b5c8d2",tags="id_header")
             for j, group in enumerate(groups):
@@ -1300,8 +1433,8 @@ class Viewer(tk.Tk):
                     card_height=(k+1)*h//slots-k*h//slots
                     tag = f"card{len(cards)}"
                     bg,fg = COLORS[r[1]]
-                    rect = c.create_rectangle(x+5,t+5,x+w-5,t+card_height-5,fill=bg,
-                                              outline="", width=2, tags=tag)
+                    rect = c.create_rectangle(*self.card_bounds(x,t,x+w,t+card_height),
+                                              fill=bg, outline="", tags=tag)
                     caption_id=c.create_text(x+13,t+17,text=r[0].strftime(("%d" if EN else "%d日") if mode==2 and self.by_month else "%m.%d")+("" if r[1]=="投稿" and not r[3] else "   "+(EVENT_NAMES[r[1]] if EN else r[1])),fill=fg,
                                   anchor="w",font=("Segoe UI",10,"bold"),tags=tag)
                     name = r[3] if len(r[3]) <= 45 else r[3][:42]+"…"
@@ -1326,8 +1459,9 @@ class Viewer(tk.Tk):
         self.sync_headers()
         self.update_period()
         self.selected = None
+        self.update_matches()
         if preserve and self.draft:
-            c.yview_moveto(0)
+            self.select_draft()
             return
         if not cards:
             self.new_record()
@@ -1340,13 +1474,9 @@ class Viewer(tk.Tk):
         c.yview_moveto(0 if preserve else max(0,y0+8-c.winfo_height())/y)
 
     def show(self, r, rect, preserve=False):
-        if self.selected:
-            self.canvas.itemconfigure(self.selected, outline="")
-        self.canvas.delete("draft")
         self.draft = False
-        self.selected = rect
-        self.canvas.itemconfigure(rect, outline=TEAL)
         dt, self.kind, ident, name, title, url, self.current = r
+        self.outline_cell(self.canvas.coords(rect))
         if not preserve:
             self.fill()
 
@@ -1360,6 +1490,11 @@ class Viewer(tk.Tk):
         else:
             messagebox.showinfo(tr("打开页面"),tr("请填写 http:// 或 https:// 链接"))
         return "break"
+
+    def link_cursor(self, *args):
+        entry = self.fields["url"]
+        url = entry.value.get().strip()
+        entry.configure(cursor="hand2" if url.lower().startswith(("https://", "http://")) else "xterm")
 
     def add_field(self,key="",value="",suggested=False):
         line = ttk.Frame(self.lines)
@@ -1381,10 +1516,11 @@ class Viewer(tk.Tk):
         button.pack(side="right")
         def changed(*args):
             self.edited()
-            if self.pairs[-1] == pair and (a.get() or b.get()):
+            filled = a.value.get() or b.value.get()
+            if self.pairs[-1] == pair and filled:
                 button.state(["!disabled"])
                 self.add_field()
-            elif not a.get() and not b.get() and self.pairs[-2:-1] == [pair]:
+            elif not filled and self.pairs[-2:-1] == [pair]:
                 trailing = self.pairs.pop()
                 trailing[0].master.destroy()
                 button.state(["disabled"])
@@ -1413,7 +1549,9 @@ class Viewer(tk.Tk):
             entry.bind("<KP_Enter>",advance)
 
     def snapshot(self):
-        return ([w.get() for w in self.fields.values()],[(a.get(),b.get()) for a,b in self.pairs if a.get() or b.get()])
+        # StringVar traces can run before ttk.Entry has copied the new text.
+        pairs = [(a.value.get(), b.value.get()) for a,b in self.pairs]
+        return [w.value.get() for w in self.fields.values()], [p for p in pairs if any(p)]
 
     def fill(self):
         self.cancel_timer()
@@ -1438,14 +1576,11 @@ class Viewer(tk.Tk):
         for key, box in zip(STATUS, self.controls):
             self.flags[key].set(self.current is not None and key in self.data[self.current])
             box.configure(state="normal" if self.current is not None else "disabled")
-        self.set_status("已保存" if self.current is not None else "")
+        self.set_pending(False)
 
-    def set_status(self, key):
-        self.status_key = key
-        pending = key not in ("", "已保存")
-        color = "#ae3444" if key.startswith("未保存") else ("#526477" if pending else TEAL)
-        self.save_status.configure(text=tr(key), fg=color)
-        self.undo_button.configure(state="normal" if pending or self.undo_count else "disabled")
+    def set_pending(self, pending):
+        if self.selected:
+            self.canvas.itemconfigure(self.selected, outline=UNSAVED if pending else TEAL)
 
     def cancel_timer(self):
         if self.save_job is not None:
@@ -1456,8 +1591,10 @@ class Viewer(tk.Tk):
         if self.filling:
             return
         self.cancel_timer()
-        self.set_status("等待保存…")
-        self.save_job = self.after(AUTOSAVE_MS, self.autosave)
+        pending = self.snapshot() != self.clean
+        self.set_pending(pending)
+        if pending:
+            self.save_job = self.after(AUTOSAVE_MS, self.autosave)
 
     def autosave(self):
         self.save_job = None
@@ -1480,7 +1617,7 @@ class Viewer(tk.Tk):
                     raise ValueError(tr("日期格式应为 YYYY-MM-DD。")) from None
                 d[key] = date.strftime("%Y-%m-%d")
         # Shared field names are prompts. Don't copy an unused field into every record.
-        seen = set(self.fields)
+        seen = set(self.fields) | set(LEGACY_DATES)
         for a,b in self.pairs:
             k,v = a.get().strip(),b.get()
             if not k and not v:
@@ -1496,7 +1633,7 @@ class Viewer(tk.Tk):
         """Flush pending input before changing selection, opening a log or closing."""
         self.cancel_timer()
         if self.snapshot() == self.clean:
-            self.set_status("已保存" if self.current is not None else "")
+            self.set_pending(False)
             return True
         try:
             record = self.panel_record()
@@ -1507,8 +1644,7 @@ class Viewer(tk.Tk):
                 self.commit(index, record, keep_editor=True)
             return True
         except SAVE_ERRORS as exc:
-            self.set_status("未保存 · 请检查输入" if isinstance(exc,ValueError)
-                            else "未保存 · 请检查文件")
+            self.set_pending(True)
             if not quiet:
                 messagebox.showerror(tr("未保存"), f"{exc}\n\n"+tr("请修正输入，或按 Ctrl+Z 撤回尚未写入的修改。"), parent=self)
             return False
@@ -1530,6 +1666,7 @@ class Viewer(tk.Tk):
             self.current = index
             self.accept_panel()
             if same_card:
+                self.update_matches()
                 return
         if editing:
             left, top = self.canvas.canvasx(0), self.canvas.canvasy(0)
@@ -1537,18 +1674,19 @@ class Viewer(tk.Tk):
         if editing:
             self.canvas.xview_moveto(left/self.region[2])
             self.canvas.yview_moveto(top/self.region[3])
+        if keep_editor:
+            self.reveal_selection()
 
     def undo(self, event=None):
         self.cancel_timer()
         if self.snapshot() != self.clean:
             self.fill()
+            self.update_matches()
         elif self.undo_count:
             try:
                 self.commit()
             except SAVE_ERRORS as exc:
                 messagebox.showerror(tr("无法撤回"), str(exc), parent=self)
-        else:
-            self.set_status("已保存" if self.current is not None else "")
         return "break"
 
 

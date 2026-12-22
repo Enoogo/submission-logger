@@ -74,6 +74,10 @@ class LoggerTests(unittest.TestCase):
     def card(self, index):
         return next(box for r,box in self.v.targets.values() if r[-1] == index)
 
+    def outline(self):
+        self.assertEqual(self.v.canvas.find_withtag("selection"), (self.v.selected,))
+        return self.v.canvas.itemcget(self.v.selected, "outline")
+
     def settings(self):
         self.v.settings()
         self.v.update()
@@ -115,7 +119,7 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(v.data[0]["title"], "")
         self.close()
         v = self.open()
-        v.undo_button.invoke()
+        v.undo()
         self.assertEqual(json.loads(v.path.read_bytes()), [])
         self.assertEqual(v.undo_count, 0)
 
@@ -155,7 +159,7 @@ class LoggerTests(unittest.TestCase):
         v = self.open()
         with patch("tkinter.simpledialog.askstring",return_value="2026-04-04"):
             v.controls[1].invoke()
-        self.assertEqual(v.data[1]["录用日期"],"2026-04-04")
+        self.assertEqual(v.data[1]["acceptance_date"],"2026-04-04")
         self.click(self.card(1))
         with patch("tkinter.messagebox.askyesno",return_value=True):
             v.canvas.focus_force()
@@ -165,9 +169,174 @@ class LoggerTests(unittest.TestCase):
         self.close()
         v = self.open()
         v.undo()
-        self.assertEqual(v.data[1]["录用日期"],"2026-04-04")
+        self.assertEqual(v.data[1]["acceptance_date"],"2026-04-04")
         v.undo()
-        self.assertNotIn("录用日期",v.data[1])
+        self.assertNotIn("acceptance_date",v.data[1])
+
+    def test_legacy_dates_normalized_on_save_and_undo(self):
+        log = self.root / "old.json"
+        old = [{"id":"1", "date":"2026-01-01", "拒稿日期":"2026-02-01", "备注":"保留"},
+               {"id":"2", "date":"2026-03-01", "录用日期":"2026-04-01"}]
+        raw = json.dumps(old, ensure_ascii=False).encode()
+        log.write_bytes(raw)
+        v = self.open()
+        self.assertEqual(log.read_bytes(), raw)
+        self.assertEqual(v.fields["acceptance_date"].get(), "2026-04-01")
+        self.assertEqual(v.custom_keys, ["备注"])
+        v.fields["journal"].insert(0, "Science")
+        self.assertTrue(v.leave())
+        saved = json.loads(log.read_bytes())
+        self.assertEqual(saved[0]["备注"], "保留")
+        self.assertEqual(saved[0]["rejection_date"], "2026-02-01")
+        self.assertEqual(saved[1]["acceptance_date"], "2026-04-01")
+        self.assertFalse(any(k in row for k in ("拒稿日期","录用日期") for row in saved))
+        # Simulate an undo entry written by the previous version.
+        with self.app["history_db"]() as db:
+            db.execute("UPDATE undo SET previous=?", (json.dumps(old[1]),))
+        v.undo()
+        restored = json.loads(log.read_bytes())[1]
+        self.assertNotIn("录用日期", restored)
+        self.assertEqual(restored["acceptance_date"], "2026-04-01")
+        decision = next(box for r,box in v.targets.values() if r[1] == "拒稿")
+        self.click(decision)
+        v.canvas.focus_force()
+        v.update()
+        with patch("tkinter.messagebox.askyesno",return_value=True):
+            v.delete_card(None)
+        self.assertNotIn("rejection_date", v.data[0])
+        self.assertEqual(len(v.data), 2)
+        v.undo()
+        self.assertEqual(v.data[0]["rejection_date"], "2026-02-01")
+
+    def test_conflicting_and_reserved_dates(self):
+        old = {"id":"1", "date":"2026-01-02", "拒稿日期":"2026-01-03"}
+        parse = self.app["parse"]
+        for values in ({"rejection_date":"2026-02-01"}, {"acceptance_date":"2026-04-01"}):
+            with self.assertRaises(ValueError):
+                parse(json.dumps([dict(old, **values)]).encode())
+        equal = dict(old, rejection_date=old["拒稿日期"])
+        self.assertNotIn("拒稿日期", parse(json.dumps([equal]).encode())[0][0])
+        v = self.open()
+        for key in ("拒稿日期", "录用日期", "rejection_date", "acceptance_date"):
+            v.pairs[0][0].value.set(key)
+            self.assertFalse(v.leave(quiet=True))
+        self.assertIsNone(v.path)
+
+    def test_settings_read_old_keys_and_write_english(self):
+        settings = self.app["preferences"]()
+        settings["views"]["月"] = [False, True]
+        settings["visible"] = {"刷新":False}
+        config = self.app["CONFIG"]
+        config.parent.mkdir()
+        config.write_text(json.dumps(settings), "utf-8")
+        v = self.open()
+        self.assertFalse(v.empty.get())
+        self.assertTrue(v.compact.get())
+        self.close()
+        saved = json.loads(config.read_bytes())
+        for group in ("views", "global", "visible", "session"):
+            self.assertTrue(all(k.isascii() for k in saved[group]))
+        self.assertFalse(saved["visible"]["refresh"])
+        self.assertFalse(self.open().options["visible"]["刷新"])
+
+    def test_uniform_selection_and_save_colors(self):
+        self.log()
+        v = self.open()
+        c = v.canvas
+        teal, red = self.app["TEAL"], self.app["UNSAVED"]
+        self.assertEqual(self.outline(), teal)
+        x, y, right, bottom = c.coords(v.selected)
+        self.assertEqual(c.coords(self.card(1)), [x+1, y+1, right-1, bottom-1])
+        self.assertEqual(float(c.itemcget(v.selected, "width")), 2)
+        v.fields["journal"].insert("end", "x")
+        self.assertEqual(self.outline(), red)
+        v.fields["journal"].delete(4, "end")
+        self.assertEqual(self.outline(), teal)
+        self.click(next(r for r,cell in v.empty_cells.items() if cell == ["2", "2026.02"]))
+        self.assertEqual(c.coords(v.selected), [x-180, y, right-180, bottom])
+        v.fields["journal"].value.set("Gamma")
+        self.assertEqual(self.outline(), red)
+        v.redraw_position()
+        self.assertEqual(self.outline(), red)
+        self.wait()
+        self.assertEqual(self.outline(), teal)
+        self.assertEqual(v.data[-1]["journal"], "Gamma")
+        v.new_record()
+        v.fields["date"].value.set("invalid")
+        self.wait()
+        self.assertEqual(self.outline(), red)
+        v.undo()
+        self.assertEqual(self.outline(), teal)
+
+    def test_find_keyboard_navigation_and_custom_fields(self):
+        path = self.root / "paper.json"
+        data = [{"id":"1", "date":"2026-01-02", "journal":"Alpha", "title":"Shared topic",
+                 "rejection_date":"2026-02-04", "编号":"稿件甲"},
+                {"id":"2", "date":"2026-03-03", "journal":"Shared review",
+                 "url":"https://example.org/portal"}]
+        path.write_text(json.dumps(data), "utf-8")
+        v = self.open()
+        entry = v.find_entry
+        self.assertFalse(entry.winfo_ismapped())
+        v.fields["journal"].focus_force()
+        v.update()
+        v.fields["journal"].event_generate("<Control-f>")
+        v.update()
+        self.assertTrue(entry.winfo_ismapped())
+        self.assertIs(v.focus_get(), entry)
+        entry.insert(0, "sHarEd")
+        self.assertEqual((v.current, v.find_count["text"]), (0,"1 / 2"))
+        entry.event_generate("<Return>")
+        self.assertEqual((v.current, v.find_count["text"]), (1,"2 / 2"))
+        entry.event_generate("<Return>")
+        self.assertEqual(v.current, 0)
+        entry.event_generate("<Shift-Return>")
+        self.assertEqual(v.current, 1)
+        entry.event_generate("<Control-f>")
+        self.assertTrue(entry.selection_present())
+        for key in ("稿件甲", "编号", "#1", "ALPHA"):
+            v.query.set(key)
+            self.assertEqual((v.current, v.kind, v.find_count["text"]), (0, "投稿", "1 / 1"))
+        for key in ("2026-02-04", "2026.02.04", "拒稿", "rejected"):
+            v.query.set(key)
+            self.assertEqual((v.current, v.kind), (0, "拒稿"))
+        v.query.set("portal")
+        self.assertEqual(v.current, 1)
+        v.query.set("unavailable")
+        self.assertEqual(v.find_count["text"], "No matches")
+        self.assertEqual(v.current, 1)
+        entry.event_generate("<Escape>")
+        v.update()
+        self.assertFalse(entry.winfo_ismapped())
+        self.assertEqual(v.undo_count, 0)
+
+    def test_find_reveals_cards_and_protects_unsaved_input(self):
+        log = self.root / "paper.json"
+        data = [{"id":str(i), "date":f"2026-{i:02d}-01", "journal":f"Paper {i}"}
+                for i in range(1,13)]
+        log.write_text(json.dumps(data), "utf-8")
+        v = self.open()
+        v.open_find()
+        v.update()
+        c = v.canvas
+        for key in ("#1", "#12", "#2"):
+            v.query.set(key)
+            v.update()
+            x, y, right, bottom = c.coords(v.selected)
+            self.assertGreaterEqual(x - c.canvasx(0), v.id_width)
+            self.assertGreaterEqual(y - c.canvasy(0), 40)
+            self.assertLessEqual(right - c.canvasx(0), c.winfo_width())
+            self.assertLessEqual(bottom - c.canvasy(0), c.winfo_height())
+        v.fields["date"].value.set("invalid")
+        v.query.set("#5")
+        self.assertEqual(v.fields["date"].get(), "invalid")
+        self.assertEqual(v.current, 1)
+        self.assertEqual(self.outline(), self.app["UNSAVED"])
+        v.undo()
+        v.fields["title"].insert(0, "new title")
+        v.query.set("#6")
+        self.assertEqual(v.current, 5)
+        self.assertEqual(json.loads(log.read_bytes())[1]["title"], "new title")
 
     def test_custom_field_and_invalid_key_undo(self):
         self.log()
@@ -199,7 +368,9 @@ class LoggerTests(unittest.TestCase):
         self.log()
         v = self.open()
         url = v.fields["url"]
+        self.assertEqual(str(url["cursor"]), "xterm")
         url.insert(0,"https://example.org/")
+        self.assertEqual(str(url["cursor"]), "hand2")
         with patch("webbrowser.open") as browse:
             url.event_generate("<Button-1>")
             browse.assert_not_called()
@@ -214,13 +385,17 @@ class LoggerTests(unittest.TestCase):
         spin.set(10)
         next(w for w in descendants(win) if isinstance(w,ttk.Combobox)).current(1)
         self.button(win, "Save").invoke()
-        self.assertEqual(v.undo_button["text"], "撤回")
-        self.assertEqual(v.save_status["text"], "已保存")
+        self.assertEqual(v.find_label["text"], "查找")
+        self.assertFalse(hasattr(v, "undo_button"))
+        self.assertFalse(hasattr(v, "save_status"))
         self.assertEqual([c["text"] for c in v.controls], ["拒稿日期","录用日期"])
         self.close()
         v = self.open()
         self.assertEqual(v.undo_limit,10)
-        self.assertEqual(v.undo_button["text"], "撤回")
+        self.assertEqual(v.find_label["text"], "查找")
+        self.assertEqual(str(v.fields["url"]["cursor"]), "hand2")
+        self.click(self.card(0))
+        self.assertEqual(str(v.fields["url"]["cursor"]), "xterm")
 
     def test_failed_save_keeps_user_input_and_history(self):
         log = self.log()
@@ -240,8 +415,10 @@ class LoggerTests(unittest.TestCase):
         v.fields["title"].value.set("retry")
         with patch("os.replace",side_effect=PermissionError):
             self.assertFalse(v.leave(quiet=True))
+        self.assertEqual(self.outline(), self.app["UNSAVED"])
         self.assertEqual(log.read_bytes(),raw)
         self.assertTrue(v.leave())
+        self.assertEqual(self.outline(), self.app["TEAL"])
         self.assertEqual(v.undo_count,2)
         v.undo()
         self.assertEqual(v.data[1]["title"],"valid")
