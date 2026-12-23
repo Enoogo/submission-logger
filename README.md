@@ -4,9 +4,11 @@
 
 Track each paper on one row, even when it goes to more than one journal. Each submission has its own dated history, including milestones such as **With Editor** and **Under Review**. Click a card to edit its details, or press **Ctrl + F** to find a title, journal or status. Changes save to a local JSON file.
 
-![Monthly timeline showing four manuscripts, six submissions and an accepted paper selected](Picture/01-overview.png)
+![Monthly timeline showing four manuscripts, with two April events side by side on row 4 and the corresponding status rows below](Picture/01-overview.png)
 
 Read **#1** from left to right. The author submitted the paper on January 6 and received a rejection on February 9. The second submission went out on March 12, reached **With Editor** on April 6 and was accepted on May 18. The five cards represent two submissions. All screenshots use sample data.
+
+**Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a light gray tint. The May submission to another journal keeps its original blue.
 
 [Get started](#start-on-windows) · [Search](#find-a-submission) · [Save and undo](#autosave-and-undo) · [Record a submission](#record-a-submission) · [Add a status](#add-a-status) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
 
@@ -68,15 +70,15 @@ If the outline stays red, press **Ctrl + S** to see the error. Check the dates, 
 
 ## Record a submission
 
-Press **Ctrl + N** or click a blank cell in the **+** row. The editor suggests the next numeric ID and today's date, even if you clicked a past month. For an older submission, change **Submitted** to the actual date, such as `2026-03-12`.
+Press **Ctrl + N** or use **Ctrl + wheel** to scroll down to the **+** row and click a blank cell. The editor suggests the next numeric ID. The status and date stay empty until you enter a journal, title or URL. Then the app adds **Submitted** with today's date. You can also choose **Submitted** first. For an older submission, replace the suggested date with the actual date.
 
 ![New submission with ID 5 and the journal field focused](Picture/03-new-en.png)
 
-Enter the journal and title. An optional URL must begin with `https://` or `http://`. The pointer changes to a hand over a link. Click to edit the address or **Ctrl + click** to open it in your default browser.
+An optional URL must begin with `https://` or `http://`. The pointer changes to a hand over the blue link. Click to edit the address or **Ctrl + click** to open it in your default browser.
 
 ### Send the same paper to another journal
 
-Click the **blank cell at the far right of the paper's row**. The editor keeps the manuscript ID and gives you empty fields for the new journal, title and link. Enter the actual submission date. The card will appear in that period, even if you clicked a different column.
+Scroll right and click the **blank cell at the far end of the paper's row**. The editor keeps the manuscript ID and gives you empty fields for the new journal, title and link. Enter the actual submission date. The card will appear in that period, even if you clicked a different column.
 
 ![Selecting the last blank cell on row 4 starts another submission with ID 4](Picture/18-parallel-en.png)
 
@@ -85,22 +87,22 @@ You can use this for a resubmission or for parallel submissions where permitted.
 ## Add a status
 
 1. Select a card and check the journal and submission date in the editor.
-2. In the purple **Status** row below the URL, type `With Editor`. Press **Enter** to move to **Status date** and enter `2026-04-06`.
-3. Press **Enter** again to move to the next blank row. Add `Under Review` and its date, or leave the entire row empty.
+2. Open the blank **Status** dropdown below the URL, or type a new name such as `With Editor`. The date defaults to today. Press **Enter** to select it and type `2026-04-14` to replace it.
+3. Press **Enter** again for the next blank row. Add `Under Review` and its date, or leave the row blank.
 
-![The editor shows With Editor on April 6, Under Review on April 20 and an empty status row](Picture/17-progress-en.png)
+![The editor shows Submitted, With Editor and Under Review in matching colors with a blank row for the next status](Picture/17-progress-en.png)
 
-Each update creates a purple card. You can enter your own names and repeat them on different dates. Select a purple card to highlight the corresponding row, then edit either field or click **Remove**. Drag the divider upward to see more rows.
+The dropdown includes **Submitted** (blue), **Rejected** (red), **Accepted** (green) and names you have saved. The three built-in colors stay the same in both languages. Each new custom name gets a randomly chosen color. Cards with the same name share that color, and the editor uses it for the status and date text. You can repeat a status on different dates.
 
-The app sorts statuses by date. Both fields are required once you start a row. A date before submission or a half-filled row keeps the outline red. Press **Ctrl + S** to see the error. Use the dedicated date fields at the top for submission, rejection and acceptance.
+![Status dropdown with the three built-in choices and two saved custom names](Picture/09-date-en.png)
+
+Click a card to highlight its row, then edit the name or date. Clearing the name clears that date. A half-filled row or a date before submission keeps the outline red. Press **Ctrl + S** to see the error. Drag the divider upward to see more rows.
 
 ## Record a decision
 
-Select the blue submission card. Check the box beside the red **Rejection date** or green **Acceptance date**, then confirm the date. You can also type directly into either date field. Each submission can have one decision, dated on or after submission.
+Select a card for the correct journal. In the next blank **Status** row choose **Rejected** or **Accepted** and check the date. After saving, every card for that submission gets a subtle gray tint. Removing the decision restores the original colors. Each submission needs one **Submitted** entry and can have at most one decision.
 
-![Acceptance date dialog with an editable date](Picture/09-date.png)
-
-Click a card and press **Delete** or **Backspace** to remove it. Deleting a red, green or purple card removes only that event. Deleting a blue card removes that submission and all of its statuses. Other submissions on the same row stay intact. In a text box, these keys edit text.
+Click **Remove** next to a decision or custom status to clear that event. You can also click its card and press **Delete** or **Backspace**. Deleting a **Submitted** card removes that entire submission and its statuses. Other submissions on the same row stay intact. In a text box, these keys edit text.
 
 ## Add fields
 
@@ -111,6 +113,20 @@ Use unique names. A name such as *Editor* is available on other submissions with
 ![Editor with Manuscript No. and Editor fields and a blank row underneath](Picture/04-fields-en.png)
 
 ## Navigate the timeline
+
+By default, opening a log shows the **bottom right** of the recorded data. The highest manuscript ID is at the bottom and the latest period is on the right. Scroll to reveal the blank column and **+** row. Press **Ctrl + ,** and use **Table and startup** to change the following options.
+
+| Setting | Default | Other choices |
+| --- | --- | --- |
+| Open at | Bottom right | Top left, top right or bottom left |
+| Mouse wheel | Horizontal, Ctrl for vertical | Vertical, Ctrl for horizontal |
+| Cards in a cell | Side by side | Stacked |
+
+The window and view preference remembers the window geometry and time scale. **Open at** controls where the timeline starts each time you open a log. The editor always scrolls vertically.
+
+| Side by side | Stacked |
+| --- | --- |
+| ![Two April events side by side on row 4](Picture/19-horizontal-en.png) | ![The same April events stacked on row 4](Picture/20-vertical-en.png) |
 
 Click the view name in the upper left to cycle through **Monthly**, **Daily**, and **Yearly**. Click the year to toggle the year-month display. Right-click the date header to show empty columns, then enable **Compact empty columns** to narrow gaps.
 
@@ -129,7 +145,8 @@ The last column always shows the period after the latest event, including custom
 | Ctrl + , | Open settings |
 | Ctrl + click on URL | Open the link |
 | Enter in a status or field | Move from name to date or value, then to the next row |
-| Ctrl or Shift + mouse wheel | Scroll horizontally |
+| Wheel / Ctrl + wheel | Scroll horizontally / vertically by default |
+| Shift + wheel | Scroll horizontally in either mode |
 | Shift + drag a row or column divider | Resize all rows or columns |
 | F5 | Reload the log and reset row heights and column widths |
 
@@ -141,7 +158,7 @@ Install the optional dependency in the same Python environment as the viewer.
 python -m pip install openpyxl
 ```
 
-Choose a timeline view, right-click, and select **Export to Excel**. The workbook includes all dated statuses, the trailing blank column, titles in comments and submission links. Review the links and comments before sharing. Custom fields stay in the JSON log.
+Choose a timeline view, right-click, and select **Export to Excel**. The workbook follows the card layout and colors, grouping events under merged date headings or stacking them under one ID. It includes all dated statuses, the trailing blank column, titles in comments and submission links. Review the links and comments before sharing. Custom fields stay in the JSON log.
 
 ## JSON format
 
@@ -173,4 +190,5 @@ Built-in keys use English in both interface languages. Custom field names and cu
 
 - Keep your JSON log for migration and make periodic copies in a separate folder. This version uses undo history in place of rewriting a full `.json.bak` on every save. Existing backups are left alone.
 - Preferences and undo history live in `%APPDATA%\SubmissionViewer\settings.json` and `%APPDATA%\SubmissionViewer\undo.sqlite3`. History can contain earlier record details. It follows the local file path and is independent of the window memory setting.
+- The same local database remembers custom status names and colors across logs and restarts. Clearing undo history keeps those choices. Moving just the JSON file to another computer preserves the names and dates. New colors are assigned on that computer.
 - Renaming or moving a log starts a separate history. If another app changes the file, the viewer blocks conflicting writes. Copy your pending text elsewhere, press **Ctrl + Z** to cancel those edits, then **F5** to reload. Old steps that no longer match the file are discarded.

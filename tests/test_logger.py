@@ -75,6 +75,12 @@ class LoggerTests(unittest.TestCase):
     def card(self, index):
         return next(box for r,box in self.v.targets.values() if r[-1] == index)
 
+    def add_status(self, name, date):
+        field, when = self.v.progress[-1]
+        field.set(name)
+        when.value.set(date)
+        return field, when
+
     def outline(self):
         self.assertEqual(self.v.canvas.find_withtag("selection"), (self.v.selected,))
         return self.v.canvas.itemcget(self.v.selected, "outline")
@@ -92,6 +98,210 @@ class LoggerTests(unittest.TestCase):
         next(w for w in descendants(win) if isinstance(w,ttk.Spinbox)).set(limit)
         self.button(win, "Save").invoke()
         self.v.update()
+
+    def set_choices(self, **choices):
+        win = self.settings()
+        for name, index in choices.items():
+            next(w for w in descendants(win) if w.winfo_name() == name).current(index)
+        self.button(win, "Save").invoke()
+        self.v.update()
+
+    def test_empty_dates_auto_submission_and_manual_override(self):
+        v = self.open()
+        today = datetime.now().date().isoformat()
+        self.assertEqual(set(v.fields), {"id","journal","title","url"})
+        self.assertEqual(str(v.fields["url"]["foreground"]), "#3354aa")
+        for field, text in (("title","test"),("journal","test"),("url","https://example.org/")):
+            self.assertEqual([(a.get(),b.get()) for a,b in v.progress], [("","")])
+            v.fields[field].insert(0,text)
+            self.assertEqual([(a.get(),b.get()) for a,b in v.progress], [("Submitted",today), ("","")])
+            v.fields[field].delete(0,"end")
+            self.assertEqual(self.outline(),self.app["TEAL"])
+        self.assertIsNone(v.path)
+        name, date = v.progress[0]
+        self.assertIsInstance(name,ttk.Combobox)
+        self.assertFalse(name.instate(["readonly"]))
+        self.assertEqual(name["values"],("Submitted","Rejected","Accepted"))
+        name.current(0)
+        self.assertEqual(date.get(),today)
+        date.value.set("2023-01-01")
+        v.fields["journal"].insert(0,"Test")
+        self.assertEqual(len(v.progress),2)
+        self.assertEqual(date.get(),"2023-01-01")
+        for status in ("Rejected","Accepted","Under Review"):
+            a,b = v.progress[-1]
+            a.set(status)
+            self.assertEqual(b.get(), today)
+            self.assertEqual(v.progress[-1][1].get(), "")
+            a.set("")
+            self.assertEqual(b.get(), "")
+        self.assertTrue(v.leave())
+        self.assertEqual(v.data[0]["status"],[{"name":"submitted","date":"2023-01-01"}])
+
+    def test_dropdown_colors_history_and_per_submission_muting(self):
+        log = self.root / "statuses.json"
+        log.write_text(json.dumps([
+            {"id":"1","journal":"Finished","status":[{"name":"submitted","date":"2024-02-01"},
+                {"name":"With Editor","date":"2024-02-03"},{"name":"rejected","date":"2024-02-06"}]},
+            {"id":"1","journal":"Open","status":[{"name":"submitted","date":"2024-02-02"},
+                {"name":"With Editor","date":"2024-02-07"}]}]),"utf8")
+        v = self.open()
+        self.assertEqual(v.completed, {0})
+        self.assertEqual(v.current,1)
+        self.assertIn("With Editor",v.progress[-1][0]["values"])
+        palette = v.status_colors("With Editor")
+        for event, rect in v.targets.values():
+            base, fg = v.status_colors(event.kind)
+            actual = v.canvas.itemcget(rect,"fill")
+            self.assertEqual(actual, self.app["muted"](base) if event.index==0 else base)
+            if event.kind=="With Editor":
+                self.assertEqual(fg, palette[1])
+        a,b = v.progress[1]
+        self.assertEqual(str(a["foreground"]),palette[1])
+        self.assertEqual(str(b["foreground"]),palette[1])
+        self.assertEqual(str(a.caption["foreground"]),self.app["INK"])
+        new,when = self.add_status("Awaiting review","2024-02-10")
+        preview = str(new["foreground"])
+        self.assertNotEqual(preview,palette[1])
+        self.assertTrue(v.leave())
+        self.assertEqual(preview, v.status_colors("Awaiting review")[1])
+        self.assertIn("Awaiting review",v.progress[-1][0]["values"])
+        v.undo()
+        self.set_limit(0)
+        self.close()
+        log.write_text("[]","utf8")
+        v = self.open()
+        self.assertIn("Awaiting review", v.progress[0][0]["values"])
+        self.assertEqual(v.status_colors("Awaiting review")[1],preview)
+        self.assertEqual(v.status_colors("with editor"),palette)
+
+    def test_builtin_colors_survive_language_changes(self):
+        path = self.root / "bilingual.json"
+        path.write_text(json.dumps([
+            {"id":"1","date":"2024-01-01","rejection_date":"2024-02-01"},
+            {"id":"2","date":"2024-03-01","acceptance_date":"2024-04-01"},
+            {"id":"3","date":"2024-05-01"}
+        ]), "utf8")
+        v = self.open()
+        colors = [("Submitted","投稿","#dfedff","#1959a5"),
+                  ("Rejected","拒稿","#ffe4e5","#ae3444"),
+                  ("Accepted","录用","#d9f5e5","#137349")]
+        for en,zh,bg,fg in colors:
+            self.assertEqual(v.status_colors(en), (bg,fg))
+            self.assertEqual(v.status_colors(zh), (bg,fg))
+        for language in (0,1):
+            if language:
+                self.set_choices(language=1)
+            for row,rect in v.targets.values():
+                v.show(row,rect)
+                en,zh,bg,fg = next(item for item in colors if item[1]==row.kind)
+                status,date = v.progress[row.position]
+                self.assertEqual(status.get(), (en,zh)[language])
+                self.assertEqual(str(status["foreground"]),fg)
+                self.assertEqual(str(date["foreground"]),fg)
+                expected = self.app["muted"](bg) if row.index<2 else bg
+                self.assertEqual(v.canvas.itemcget(rect,"fill"),expected)
+        self.assertFalse(v.palette)
+        self.assertEqual(v.undo_count,0)
+
+    def test_starting_corner_and_wheel_directions(self):
+        path = self.root / "many.json"
+        data = [{"id":str(i),"date":f"2026-{i:02d}-01"} for i in range(1,13)]
+        data[-1]["id"] = "103"
+        path.write_text(json.dumps(data), "utf8")
+        v = self.open()
+        for corner in (3,0,1,2,3):
+            c = v.canvas
+            x = c.canvasx(0)
+            y = c.canvasy(0)
+            if corner % 2:
+                self.assertAlmostEqual(x+c.winfo_width(),v.starts[-1],delta=1)
+            else:
+                self.assertEqual(x,0)
+            if corner >= 2:
+                self.assertAlmostEqual(y+c.winfo_height(),v.row_edges[-2],delta=1)
+                self.assertEqual(v.fields["id"].get(), "103")
+            else:
+                self.assertEqual(y,0)
+                self.assertEqual(v.fields["id"].get(), "1")
+            if corner == 3 and v.options.get("horizontal_wheel") is False:
+                break
+            if corner==3:
+                c.event_generate("<MouseWheel>",delta=-120)
+                self.assertGreater(c.canvasx(0),x)
+                self.assertEqual(c.canvasy(0),y)
+                c.event_generate("<Control-MouseWheel>",delta=-120)
+                self.assertGreater(c.canvasy(0),y)
+            self.set_choices(open_at=(corner+1)%4, wheel=int(corner==2))
+            self.close()
+            v = self.open()
+        c.event_generate("<MouseWheel>",delta=120)
+        self.assertLess(c.canvasy(0),y)
+        self.assertEqual(c.canvasx(0),x)
+        c.event_generate("<Control-MouseWheel>",delta=120)
+        self.assertLess(c.canvasx(0),x)
+        dropdown=v.progress[0][0]
+        dropdown.event_generate("<MouseWheel>",delta=-120)
+        self.assertEqual(dropdown.get(),"Submitted")
+        self.assertEqual(v.undo_count,0)
+
+    def test_short_log_hides_spare_cells_until_scroll(self):
+        self.log()
+        v = self.open()
+        c = v.canvas
+        for tag in ("insert_column","insert_row"):
+            self.assertTrue(all(c.itemcget(item,"state")=="hidden" for item in c.find_withtag(tag)))
+        c.event_generate("<MouseWheel>",delta=-120)
+        for tag in ("insert_column","insert_row"):
+            self.assertTrue(all(c.itemcget(item,"state")!="hidden" for item in c.find_withtag(tag)))
+        v.open_at_corner()
+        v.new_record()
+        self.assertEqual(c.itemcget(v.plus_rect,"state"),"normal")
+
+    def test_layout_change_reflows_cards_and_excel(self):
+        self.log()
+        v = self.open()
+        self.add_status("Rejected","2026-03-09")
+        self.assertTrue(v.leave())
+        self.assertEqual(v.completed,{1})
+        def boxes():
+            return [v.canvas.coords(rect) for e,rect in v.targets.values() if e.index==1]
+        first, second = boxes()
+        self.assertEqual(first[1], second[1])
+        self.assertLess(first[2], second[0])
+        self.assertEqual(v.widths[2],360)
+        self.click(next(rect for e,rect in v.targets.values() if e.kind=="拒稿"))
+        self.assertEqual(v.kind,"拒稿")
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            load_workbook = None
+        def check_excel(cell):
+            if not load_workbook:
+                return
+            v.write_excel(self.root/"cards.xlsx")
+            wb = load_workbook(self.root/"cards.xlsx")
+            try:
+                sheet = wb.active
+                self.assertIn("Submitted", sheet["D3"].value)
+                self.assertIn("Rejected",sheet[cell].value)
+                self.assertEqual(sheet[cell].fill.fgColor.rgb[2:],self.app["muted"](self.app["COLORS"]["拒稿"][0])[1:].upper())
+            finally:
+                wb.close()
+        check_excel("E3")
+        self.set_choices(cards=1)
+        first, second = boxes()
+        self.assertEqual(first[0],second[0])
+        self.assertLess(first[3],second[1])
+        self.assertEqual(v.kind,"拒稿")
+        check_excel("D4")
+        self.close()
+        v = self.open()
+        self.assertFalse(v.options["horizontal_cards"])
+        self.assertEqual(boxes()[0][0],boxes()[1][0])
+        v.progress[1][0].set("")
+        self.assertTrue(v.leave())
+        self.assertEqual(v.completed,set())
 
     def test_trailing_period_with_gaps_and_calendar_boundaries(self):
         timeline = self.app["timeline"]
@@ -129,15 +339,15 @@ class LoggerTests(unittest.TestCase):
     def test_inline_progress_sort_save_and_search(self):
         path = self.log()
         v = self.open()
-        name, date = v.progress[0]
+        name, date = v.progress[-1]
         name.insert(0, "With Editor")
-        self.assertEqual(len(v.progress), 2)
+        self.assertEqual(len(v.progress), 3)
         self.assertEqual(self.outline(), self.app["UNSAVED"])
         name.focus_force()
         v.update()
         name.event_generate("<Return>")
         self.assertIs(v.focus_get(), date)
-        date.insert(0, "2026.5.7")
+        date.value.set("2026.5.7")
         date.event_generate("<Return>")
         self.assertIs(v.focus_get(), v.progress[-1][0])
         self.wait()
@@ -146,12 +356,12 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(v.months[-1], "2026.06")
         earlier, when = v.progress[-1]
         earlier.insert(0, "等待初审")
-        when.insert(0, "2026-04-02")
+        when.value.set("2026-04-02")
         v.pairs[-1][0].insert(0,"备注")
         v.pairs[0][1].insert(0,"测试")
         self.assertTrue(v.leave())
         self.assertEqual((v.kind,v.position), ("等待初审",1))
-        v.fields["acceptance_date"].value.set("2026-06-01")
+        self.add_status("Accepted", "2026-06-01")
         self.assertTrue(v.leave())
         expected = [{"name":"submitted", "date":"2026-03-03"},
                     {"name":"等待初审", "date":"2026-04-02"},
@@ -165,13 +375,13 @@ class LoggerTests(unittest.TestCase):
         self.close()
         v = self.open()
         self.assertEqual(v.data[1], saved)
-        self.assertEqual(len(v.progress),3)
-        self.assertEqual(v.progress[0][0].get(), "等待初审")
+        self.assertEqual(len(v.progress),5)
+        self.assertEqual(v.progress[1][0].get(), "等待初审")
         self.assertEqual(v.custom_keys, ["备注"])
         v.open_find()
         v.query.set("WITH ed")
         self.assertEqual((v.current,v.kind,v.position), (1,"With Editor",2))
-        self.assertIs(v.active_status, v.progress[1][0])
+        self.assertIs(v.active_status, v.progress[2][0])
         v.query.set("2026-04-02")
         self.assertEqual(v.kind, "等待初审")
 
@@ -179,16 +389,14 @@ class LoggerTests(unittest.TestCase):
         path = self.log()
         v = self.open()
         for day in ("2026-03-05", "2026-03-18"):
-            name, date = v.progress[-1]
-            name.insert(0, "With Editor")
-            date.insert(0, day)
+            self.add_status("With Editor", day)
             self.assertTrue(v.leave())
         self.assertEqual(v.position, 2)
         self.close()
         v = self.open()
         self.assertEqual((v.kind, v.position), ("With Editor", 2))
-        self.assertIs(v.active_status, v.progress[1][0])
-        v.progress[1][1].value.set("2026-03-04")
+        self.assertIs(v.active_status, v.progress[2][0])
+        v.progress[2][1].value.set("2026-03-04")
         self.assertTrue(v.leave())
         self.assertEqual(v.position, 1)
         v.redraw_position()
@@ -204,7 +412,7 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual([s["date"] for s in remaining], ["2026-03-03", "2026-03-04"])
         v.undo()
         self.assertEqual(len(v.data[1]["status"]), 3)
-        self.button(v.progress[0][0].master, "Remove").invoke()
+        self.button(v.progress[1][0].master, "Remove").invoke()
         self.assertTrue(v.leave())
         self.assertEqual(v.data[1]["status"][-1]["date"], "2026-03-05")
         self.assertEqual(len(v.data[1]["status"]), 2)
@@ -212,24 +420,24 @@ class LoggerTests(unittest.TestCase):
     def test_parallel_submissions_keep_separate_statuses(self):
         path = self.log()
         v = self.open()
+        v.canvas.event_generate("<MouseWheel>",delta=-120)
         self.click(next(r for r,cell in v.empty_cells.items() if cell==["2","2026.04"]))
         v.fields["journal"].value.set("Gamma")
-        v.fields["date"].value.set("2026-03-03")
-        v.progress[0][0].value.set("Under Review")
-        v.progress[0][1].value.set("2026-04-10")
+        v.progress[0][1].value.set("2026-03-03")
+        self.add_status("Under Review", "2026-04-10")
         self.assertTrue(v.leave())
         self.assertEqual(v.months[-1],"2026.05")
         self.assertEqual(len(v.cells[("2","2026.03")]), 2)
         self.assertEqual(v.ids, ["1", "2"])
-        with patch("tkinter.simpledialog.askstring",return_value="2026-04-20"):
-            v.controls[0].invoke()
+        rejected, _ = self.add_status("Rejected","2026-04-20")
+        self.assertTrue(v.leave())
         saved = json.loads(path.read_bytes())
         self.assertEqual(saved[1]["journal"], "Beta")
         self.assertEqual(saved[1]["status"], [{"name":"submitted","date":"2026-03-03"}])
         self.assertEqual(saved[2]["journal"], "Gamma")
         self.assertEqual([s["name"] for s in saved[2]["status"]], ["submitted","Under Review","rejected"])
-        with patch("tkinter.messagebox.askyesno", return_value=True):
-            v.controls[0].invoke()
+        self.button(rejected.master,"Remove").invoke()
+        self.assertTrue(v.leave())
         self.assertEqual([s["name"] for s in v.data[2]["status"]], ["submitted","Under Review"])
         self.assertEqual(v.data[1],saved[1])
 
@@ -238,17 +446,17 @@ class LoggerTests(unittest.TestCase):
         raw = path.read_bytes()
         v = self.open()
         for name, date in (("With Editor",""), ("","2026-03-10"), ("With Editor","2026-02-30"),
-                           ("With Editor","2026-01-02"), ("accepted","2026-03-09")):
-            a,b = v.progress[0]
+                           ("With Editor","2026-01-02"), ("submitted","2026-03-09")):
+            a,b = v.progress[-1]
             a.value.set(name)
             b.value.set(date)
             self.assertFalse(v.leave(quiet=True))
             self.assertEqual(path.read_bytes(),raw)
             self.assertEqual(self.outline(), self.app["UNSAVED"])
             v.undo()
-            self.assertEqual(len(v.progress), 1)
+            self.assertEqual(len(v.progress), 2)
             self.assertEqual(v.undo_count, 0)
-        v.progress[0][0].insert(0,"With Editor")
+        self.add_status("With Editor", "")
         v.open_find()
         v.query.set("Alpha")
         self.assertEqual(v.current, 1)
@@ -275,8 +483,7 @@ class LoggerTests(unittest.TestCase):
             self.skipTest("optional Excel dependency unavailable")
         self.log()
         v = self.open()
-        v.progress[0][0].insert(0,"With Editor")
-        v.progress[0][1].insert(0,"2026-04-05")
+        self.add_status("With Editor","2026-04-05")
         self.assertTrue(v.leave())
         output = self.root / "log.xlsx"
         v.write_excel(output)
@@ -336,7 +543,7 @@ class LoggerTests(unittest.TestCase):
         self.click(self.card(0))
         self.assertEqual(v.current,0)
         self.assertEqual(json.loads(log.read_bytes())[1]["Editor"],"Chen")
-        v.fields["date"].value.set("2026-04-02")
+        v.progress[0][1].value.set("2026-04-02")
         self.click(self.card(1))
         self.assertEqual(v.current,1)
         self.assertNotIn("Editor",v.data[0])
@@ -354,8 +561,8 @@ class LoggerTests(unittest.TestCase):
     def test_decision_delete_and_undo(self):
         self.log()
         v = self.open()
-        with patch("tkinter.simpledialog.askstring",return_value="2026-04-04"):
-            v.controls[1].invoke()
+        self.add_status("Accepted", "2026-04-04")
+        self.assertTrue(v.leave())
         self.assertEqual(v.data[1]["status"][-1], {"name":"accepted","date":"2026-04-04"})
         self.click(self.card(1))
         with patch("tkinter.messagebox.askyesno",return_value=True):
@@ -378,7 +585,8 @@ class LoggerTests(unittest.TestCase):
         log.write_bytes(raw)
         v = self.open()
         self.assertEqual(log.read_bytes(), raw)
-        self.assertEqual(v.fields["acceptance_date"].get(), "2026-04-01")
+        self.assertEqual(v.progress[1][0].get(), "Accepted")
+        self.assertEqual(v.progress[1][1].get(), "2026-04-01")
         self.assertEqual(v.custom_keys, ["备注"])
         v.fields["journal"].insert(0, "Science")
         self.assertTrue(v.leave())
@@ -460,7 +668,7 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.outline(), teal)
         self.assertEqual(v.data[-1]["journal"], "Gamma")
         v.new_record()
-        v.fields["date"].value.set("invalid")
+        self.add_status("Submitted","invalid")
         self.wait()
         self.assertEqual(self.outline(), red)
         v.undo()
@@ -525,9 +733,9 @@ class LoggerTests(unittest.TestCase):
             self.assertGreaterEqual(y - c.canvasy(0), 40)
             self.assertLessEqual(right - c.canvasx(0), c.winfo_width())
             self.assertLessEqual(bottom - c.canvasy(0), c.winfo_height())
-        v.fields["date"].value.set("invalid")
+        v.progress[0][1].value.set("invalid")
         v.query.set("#5")
-        self.assertEqual(v.fields["date"].get(), "invalid")
+        self.assertEqual(v.progress[0][1].get(), "invalid")
         self.assertEqual(v.current, 1)
         self.assertEqual(self.outline(), self.app["UNSAVED"])
         v.undo()
@@ -586,7 +794,8 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(v.find_label["text"], "查找")
         self.assertFalse(hasattr(v, "undo_button"))
         self.assertFalse(hasattr(v, "save_status"))
-        self.assertEqual([c["text"] for c in v.controls], ["拒稿日期","录用日期"])
+        self.assertEqual(v.progress[0][0].get(), "投稿")
+        self.assertEqual(v.progress[0][0]["values"][:3], ("投稿","拒稿","录用"))
         self.close()
         v = self.open()
         self.assertEqual(v.undo_limit,10)
