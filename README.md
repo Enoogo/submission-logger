@@ -10,7 +10,7 @@ Read **#1** from left to right. The author submitted the paper on January 6 and 
 
 **Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a pale, almost white tint. The May submission to another journal keeps its original blue.
 
-[Get started](#start-on-windows) · [Search](#find-a-submission) · [Undo and redo](#autosave-undo-and-redo) · [Record a submission](#record-a-submission) · [Add a status](#add-a-status) · [Manage custom statuses](#manage-custom-statuses) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
+[Get started](#start-on-windows) · [Search](#find-a-submission) · [Undo and redo](#autosave-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
 
 ## Start on Windows
 
@@ -88,6 +88,19 @@ Scroll right and click the **blank cell at the far end of the paper's row**. The
 
 You can use this for a resubmission or for parallel submissions where permitted. Each journal has an independent history. To update an existing submission, select one of its cards.
 
+### Multiple submissions
+
+**Allow multiple submissions** is on by default. Press **Ctrl + ,** and open **Table and startup** to change it.
+
+![Manuscript 4 was submitted twice to one journal in April, then sent to a second journal in May. The editor shows both April submission dates.](Picture/27-repeat-en.png)
+
+| To record | What to do |
+| --- | --- |
+| A second submission to the same journal | Select the existing record and choose **Submitted** in a new status row. Both dates appear in the same history. |
+| A submission to another journal | Click a blank cell on the same manuscript row. Keep the ID and enter the new journal. Each record has its own status history and decision. |
+
+Turning this option off prevents new duplicate **Submitted** entries and new overlapping submissions for the same ID. You can submit again on or after the previous decision date. Existing histories are still readable and editable. If the app blocks a pending edit, you can re-enable the option and click **Save** to retry without losing your input.
+
 ## Add a status
 
 1. Select a card and check the journal and submission date in the editor.
@@ -96,7 +109,7 @@ You can use this for a resubmission or for parallel submissions where permitted.
 
 ![The editor shows Submitted, With Editor and Under Review in matching colors with a blank row for the next status](Picture/17-progress-en.png)
 
-The dropdown starts with seven default statuses, shown in the language you select in Settings.
+The seven built-in statuses appear in the language you choose in Settings. Their initial order is shown below.
 
 | English | 简体中文 |
 | --- | --- |
@@ -110,19 +123,39 @@ The dropdown starts with seven default statuses, shown in the language you selec
 
 ![The seven default statuses, followed by the saved custom name With Editor](Picture/09-date-en.png)
 
-Custom names follow the defaults. An existing `Under Review` entry now uses the built-in choice and appears only once in the list. You can search for a default status in either language and record multiple rounds of review or revision on different dates. Each new custom name gets a random color that follows it across the timeline and editor.
+New custom names appear at the end of the list. You can [move frequently used options up](#manage-statuses). An existing `Under Review` entry uses the built-in choice and appears only once in the list. You can search in either language and record multiple rounds of review or revision on different dates. Each dropdown label uses the same text color as the corresponding status and date in the editor.
 
 Click a card to highlight its row, then edit the name or date. Clearing the name clears that date. A half-filled row or a date before submission keeps the outline red. Press **Ctrl + S** to see the error. Drag the divider upward to see more rows.
 
 ## Record a decision
 
-Select a card for the correct journal. In the next blank **Status** row choose **Rejected** or **Accepted** and check the date. After saving, the card backgrounds for that submission fade toward white while the text keeps its color. Removing the decision restores the original backgrounds. Each submission needs one **Submitted** entry and can have at most one decision.
+Select a card for the correct journal. In the next blank **Status** row choose **Rejected** or **Accepted** and check the date. After saving, the card backgrounds for that submission fade toward white while the text keeps its color. Removing the decision restores the original backgrounds. Each record needs at least one **Submitted** entry and can have at most one decision.
 
-Click **Remove** next to a decision or custom status to clear that event. You can also click its card and press **Delete** or **Backspace**. Deleting a **Submitted** card removes that entire submission and its statuses. Other submissions on the same row stay intact. In a text box, these keys edit text.
+Click **Remove** next to a decision or custom status to clear that event. You can also click its card and press **Delete** or **Backspace**. If a record has several **Submitted** cards, deleting one removes that date only. Deleting the last **Submitted** card removes the whole record and its statuses. Other records on the same row stay intact. In a text box, these keys edit text.
 
-## Manage custom statuses
+## Manage statuses
 
-Press **Ctrl + ,** and open **Custom statuses**. You can rename a custom choice or merge it into another custom or built-in status. Changes to records apply to **the open log only**.
+Press **Ctrl + ,** and open **Manage statuses**. The list includes both built-in and custom options.
+
+| Status | Reorder | Change text and card colors | Rename or remove |
+| --- | --- | --- | --- |
+| Submitted, Accepted, Rejected | Yes | Fixed | No |
+| Under Review, Revision, Major Revision, Minor Revision | Yes | Yes | No |
+| Custom names | Yes | Yes | Yes |
+
+### Arrange the dropdown and change colors
+
+1. Select a row and click **Move up** or **Move down**. You can also use **Alt + ↑** or **Alt + ↓**. In the example, **With Editor** moves just below **Submitted**.
+2. Select **Under Review** and choose **Text color** and **Card color**. The two previews show the active and decided versions.
+3. Click **Save** and reopen the dropdown. The new order and colors survive restarts and language changes. The timeline and JSON history still follow the event dates.
+
+![Manage statuses with With Editor in second place and a new text color and background for Under Review](Picture/25-order-en.png)
+
+| Initial dropdown | After saving |
+| --- | --- |
+| ![Under Review is second and With Editor is last](Picture/09-date-en.png) | ![With Editor is second and Under Review is now berry red](Picture/26-dropdown-en.png) |
+
+You can rename a custom choice or merge it into another custom or built-in status. Changes to records apply to **the open log only**.
 
 ### Correct the same typo across submissions
 
@@ -132,7 +165,7 @@ Press **Ctrl + ,** and open **Custom statuses**. You can rename a custom choice 
 
 ![Merging two entries named With Editro into With Editor, with the destination colors previewed](Picture/22-status-manager-en.png)
 
-Matching ignores letter case. The merge keeps distinct dates and combines duplicate entries for the same submission on the same date. If the result would give a submission two submission dates or two decisions, the app reports the conflict and leaves the log unchanged.
+Matching ignores letter case. The merge keeps distinct dates and combines duplicate entries for the same submission on the same date. If the result would create two decisions or add a repeated submission while multiple submissions are disabled, the app reports the conflict and leaves the log unchanged.
 
 ### Rename a status and keep its colors
 
@@ -150,7 +183,7 @@ You can stage several changes before saving. With history enabled, **Ctrl + Z** 
 
 ![Revision Requested with custom purple lettering and a pale background in both preview states](Picture/23-status-colors-en.png)
 
-**Save** applies the colors to matching statuses across local logs and future Excel exports. **Reset colors** restores the original random palette for that name. **Cancel** discards unsaved changes to the list and colors.
+**Save** applies the colors to matching statuses across local logs and future Excel exports. **Reset colors** restores the original built-in colors or the first colors assigned to a custom name. **Cancel** discards unsaved changes to the list and colors.
 
 ## Add fields
 
@@ -169,6 +202,7 @@ By default, opening a log shows the **bottom right** of the recorded data. The h
 | Open at | Bottom right | Top left, top right or bottom left |
 | Mouse wheel | Horizontal, Ctrl for vertical | Vertical, Ctrl for horizontal |
 | Cards in a cell | Side by side | Stacked |
+| Allow multiple submissions | On | Off to restrict duplicate submissions and overlapping review periods |
 
 The window and view preference remembers the window geometry and time scale. **Open at** controls where the timeline starts each time you open a log. The editor always scrolls vertically.
 
@@ -192,6 +226,7 @@ The last column always shows the period after the latest event, including custom
 | Ctrl + N | Start a submission |
 | Ctrl + S | Write pending changes immediately |
 | Ctrl + , | Open settings |
+| Alt + ↑ / Alt + ↓ in Manage statuses | Move the selected dropdown option up or down |
 | Ctrl + click on URL | Open the link |
 | Enter in a status or field | Move from name to date or value, then to the next row |
 | Wheel / Ctrl + wheel | Scroll horizontally / vertically by default |
@@ -211,7 +246,7 @@ Choose a timeline view, right-click, and select **Export to Excel**. The workboo
 
 ## JSON format
 
-Each object represents one submission. Keep the same `id` for the same manuscript. The `status` array contains one `submitted` entry and at most one decision, either `accepted` or `rejected`. The intermediate entries can include `Under Review`, `Revision`, `Major Revision`, `Minor Revision` and your own names. Each entry has a `name` and a `date` in `YYYY-MM-DD` format. All other fields hold text.
+Each object represents one submission record. Keep the same `id` for the same manuscript. The `status` array contains at least one `submitted` entry and at most one decision, either `accepted` or `rejected`. With multiple submissions enabled, you can store several `submitted` dates in one record. The intermediate entries can include `Under Review`, `Revision`, `Major Revision`, `Minor Revision` and your own names. Each entry has a `name` and a `date` in `YYYY-MM-DD` format. All other fields hold text.
 
 ```json
 [
@@ -238,6 +273,6 @@ Built-in keys use English in both interface languages. Custom field names and cu
 ## Files, backups and conflicts
 
 - Keep your JSON log for migration and make periodic copies in a separate folder. This version uses undo history in place of rewriting a full `.json.bak` on every save. Existing backups are left alone.
-- Preferences live in `%APPDATA%\SubmissionViewer\settings.json`. The undo and redo history in `%APPDATA%\SubmissionViewer\undo.sqlite3` can contain earlier record details. It follows the local file path and is independent of the window memory setting.
+- Preferences, including the dropdown order, built-in color choices and multiple submission setting, live in `%APPDATA%\SubmissionViewer\settings.json`. The undo and redo history in `%APPDATA%\SubmissionViewer\undo.sqlite3` can contain earlier record details. It follows the local file path and is independent of the window memory setting.
 - The same local database remembers custom colors and removed dropdown choices across logs and restarts. Clearing history keeps those choices. Moving just the JSON file to another computer preserves the names and dates. New colors are assigned on that computer.
 - Renaming or moving a log starts a separate history. If another app changes the file, the viewer blocks conflicting writes. Copy your pending text elsewhere, press **Ctrl + Z** to cancel those edits, then **F5** to reload. Old steps that no longer match the file are discarded.

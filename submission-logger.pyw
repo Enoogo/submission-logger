@@ -36,14 +36,21 @@ TRANSLATIONS = {
     '链接应以 http:// 或 https:// 开头': 'The URL must start with http:// or https://.',
     '同一次投稿只能选择一种结果': 'Select only one outcome per submission.',
     '状态日期不能早于投稿日期': 'A status cannot precede submission.',
-    '每次投稿必须有且只有一条「已提交」状态。': 'Keep exactly one Submitted status for this submission.',
+    '请至少保留一条「已提交」状态。': 'Keep at least one Submitted status for this submission.',
+    '允许一稿多投': 'Allow multiple submissions',
+    '已关闭一稿多投，不能重复添加「已提交」。': 'Multiple submissions are off. This record already has a Submitted status.',
+    '同一稿件的投稿时间重叠。请先登记上一家的决定日期，或在设置中开启「允许一稿多投」。':
+        'Submissions for this manuscript overlap. Enter the previous decision date or enable Allow multiple submissions in Settings.',
     '状态': 'Status',
     '状态日期': 'Status date',
     '字段': 'Field',
     '值': 'Value',
     '请同时填写状态名称和日期。': 'Enter both the status name and its date.',
     '无法保存状态选项': 'Could not save status choices',
-    '自定义状态': 'Custom statuses',
+    '状态管理': 'Manage statuses',
+    '下拉选项顺序': 'Dropdown order',
+    '上移': 'Move up',
+    '下移': 'Move down',
     '新名称': 'New name',
     '重命名': 'Rename',
     '合并': 'Merge',
@@ -57,7 +64,6 @@ TRANSLATIONS = {
     '进行中': 'In progress',
     '已出结果': 'Decided',
     '已删除': 'Removed',
-    '暂无自定义状态': 'No custom statuses yet',
     '请先为原有的自定义字段 status 改名。': 'Please rename the existing custom field named status.',
     '文件已被其他程序修改，请先刷新，避免覆盖。': 'The file has changed. Refresh before saving.',
     '期刊': 'Journal',
@@ -274,8 +280,11 @@ KEYS = ("id", "journal", "title", "url", "status")
 LEGACY_DATES = {"date":"投稿", "rejection_date":"拒稿", "acceptance_date":"录用",
                 "拒稿日期":"拒稿", "录用日期":"录用"}
 BUILTIN_NAMES = {value.casefold():key for key,value in EVENT_NAMES.items()}
+DEFAULT_KEYS = BUILTIN_NAMES.copy()
 BUILTIN_NAMES.update({value:key for key,value in CHINESE_NAMES.items()})
-# Both interface languages share the original colors. Only custom names use the palette.
+FIXED_STATUSES = frozenset(("投稿","录用","拒稿"))
+EDITABLE_STATUSES = EVENT_NAMES.keys() - FIXED_STATUSES
+# Palette keys and the saved menu order are independent of the display language.
 COLORS = {"投稿": ("#dfedff","#1959a5"), "拒稿": ("#ffe4e5","#ae3444"),
           "录用": ("#d9f5e5","#137349"), "外审中": ("#dff5f6","#126a76"),
           "返修中": ("#eee8ff","#63449f"), "大修": ("#ffe9d9","#994819"),
@@ -317,6 +326,40 @@ class StatusChoice(NamedTuple):
 
 def status_label(kind):
     return EVENT_NAMES.get(kind, kind) if EN else CHINESE_NAMES.get(kind,kind)
+
+
+def ordered_status_keys(options, palette):
+    known = [*DEFAULT_KEYS, *palette]
+    saved = options.get("status_order", [])
+    if not isinstance(saved, list):
+        return known
+    available = set(known)
+    return list(dict.fromkeys([key for key in saved if isinstance(key,str) and key in available] + known))
+
+
+def status_labels(order, choices, exclude=None):
+    return [status_label(DEFAULT_KEYS[key]) if key in DEFAULT_KEYS else choices[key].name
+            for key in order if key != exclude and (key in DEFAULT_KEYS or not choices[key].removed)]
+
+
+class StatusBox(ttk.Combobox):
+    """Use Tk's editable combobox and style its listbox after Tk fills it."""
+    def __init__(self, parent, colors, **kwargs):
+        self.colors = colors
+        super().__init__(parent, postcommand=self.prepare_popup, **kwargs)
+
+    def prepare_popup(self):
+        self.after_idle(self.color_popup)
+
+    def color_popup(self):
+        popup = self.tk.call("ttk::combobox::PopdownWindow", self._w)
+        box = f"{popup}.f.l"
+        if not self.tk.call("winfo", "exists", box):
+            return
+        for index, name in enumerate(self["values"]):
+            bg,fg = self.colors(name)
+            self.tk.call(box, "itemconfigure", index, "-foreground", fg,
+                         "-selectforeground", fg, "-selectbackground", bg)
 
 
 class Event(NamedTuple):
@@ -399,8 +442,8 @@ def parse_records(data):
                                      else f"第 {i+1} 条记录的 {key} 日期冲突。")
                 if not old:
                     history.append(entry)
-        if sum(s["name"] == "submitted" for s in history) != 1:
-            raise ValueError(tr("每次投稿必须有且只有一条「已提交」状态。"))
+        if not any(s["name"] == "submitted" for s in history):
+            raise ValueError(tr("请至少保留一条「已提交」状态。"))
         if sum(s["name"] in ("rejected", "accepted") for s in history) > 1:
             raise ValueError(tr("同一次投稿只能选择一种结果"))
         history.sort(key=status_order)
@@ -412,6 +455,40 @@ def parse_records(data):
             events.append(Event(datetime.fromisoformat(item["date"]), status_kind(item["name"]),
                                 d["id"], d["journal"], d["title"], url, pos, i))
     return records, sorted(events, key=lambda e: e.date)
+
+
+class SubmissionLimitError(ValueError):
+    pass
+
+
+def check_submission_limits(records, original):
+    """Reject new conflicts only. Older parallel submissions must remain editable."""
+    def periods(data):
+        result = {}
+        for i, record in enumerate(data):
+            history = record["status"]
+            start = history[0]["date"]
+            end = next((s["date"] for s in history if s["name"] in ("accepted","rejected")), None)
+            count = sum(s["name"] == "submitted" for s in history)
+            result[i] = record["id"], start, end, count
+        return result
+
+    def overlaps(a, b):
+        if not a or not b or a[0] != b[0]:
+            return False
+        # A new submission on the day of a decision is allowed.
+        return (a[2] is None or b[1] < a[2]) and (b[2] is None or a[1] < b[2])
+
+    old, new = periods(original), periods(records)
+    for i, period in new.items():
+        previous = old.get(i)
+        if previous == period:
+            continue
+        if period[3] > (previous[3] if previous else 1):
+            raise SubmissionLimitError(tr("已关闭一稿多投，不能重复添加「已提交」。"))
+        for j, other in new.items():
+            if i != j and overlaps(period,other) and not overlaps(previous,old.get(j)):
+                raise SubmissionLimitError("#"+period[0]+"  "+tr("同一稿件的投稿时间重叠。请先登记上一家的决定日期，或在设置中开启「允许一稿多投」。"))
 
 
 @contextmanager
@@ -564,10 +641,13 @@ def restore_rename(db, updated, saved):
                        "expected":choices}, ensure_ascii=False)
 
 
-def write_change(db, path, raw, updated, limit, index, action, previous, source=None, *, options=None):
+def write_change(db, path, raw, updated, limit, index, action, previous, source=None, *,
+                 options=None, check_against=None):
     """Write one log revision and its inverse in the caller's history transaction."""
     key = log_key(path)
     parsed, events = parse_records(updated)
+    if check_against is not None:
+        check_submission_limits(parsed, check_against)
     new_raw = (json.dumps(parsed, ensure_ascii=False, indent=2)+"\n").encode()
     digest = hashlib.sha256(new_raw).digest()
     if source:
@@ -587,7 +667,7 @@ def write_change(db, path, raw, updated, limit, index, action, previous, source=
     return new_raw, parsed, events, counts, index
 
 
-def write_record(path, raw, data, limit, index=None, record=None, *, redo=False):
+def write_record(path, raw, data, limit, index=None, record=None, *, redo=False, allow_multiple=True):
     """Apply a change, or replay a saved step and push its inverse to the other stack."""
     key = log_key(path)
     with history_db() as db:
@@ -621,7 +701,9 @@ def write_record(path, raw, data, limit, index=None, record=None, *, redo=False)
             else:
                 updated[index] = record
 
-        return write_change(db,path,raw,updated,limit,index,action,previous,source)
+        check = not allow_multiple and source is None and action != "delete"
+        return write_change(db,path,raw,updated,limit,index,action,previous,source,
+                            check_against=data if check else None)
 
 
 class StatusManager(ttk.Frame):
@@ -630,20 +712,25 @@ class StatusManager(ttk.Frame):
         super().__init__(parent, padding=16)
         self.original = viewer.palette.copy()
         self.choices = viewer.palette.copy()
-        self.builtin_colors = viewer.builtin_colors
+        self.builtin_colors = viewer.builtin_colors.copy()
+        self.order = ordered_status_keys(viewer.options, self.choices)
         self.records = viewer.data
         self.counts = Counter(item["name"].casefold() for d in self.records for item in d["status"])
         self.renames = {}
         self.show_removed = tk.BooleanVar(self, False)
         head = ttk.Frame(self)
         head.pack(fill="x", pady=(0,8))
-        ttk.Label(head, text=tr("自定义状态"), font=(FONT,11,"bold")).pack(side="left")
+        ttk.Label(head, text=tr("下拉选项顺序"), font=(FONT,11,"bold")).pack(side="left")
+        self.up = ttk.Button(head,text="↑ "+tr("上移"),width=-7,command=lambda:self.move(-1))
+        self.down = ttk.Button(head,text="↓ "+tr("下移"),width=-7,command=lambda:self.move(1))
+        self.up.pack(side="left",padx=(12,4))
+        self.down.pack(side="left")
         ttk.Checkbutton(head, text=tr("显示已删除的选项"), variable=self.show_removed,
                         command=self.refresh).pack(side="right")
         pane = ttk.Frame(self)
         pane.pack(fill="both", expand=True)
         tree = self.tree = ttk.Treeview(pane, columns=("name","fg","bg"), show="headings",
-                                         selectmode="browse", height=7)
+                                         selectmode="browse", height=9)
         for col,label,width in (("name","状态",180),("fg","文字颜色",88),("bg","卡片底色",88)):
             align = "w" if col=="name" else "center"
             tree.heading(col, text=tr(label), anchor=align)
@@ -653,12 +740,13 @@ class StatusManager(ttk.Frame):
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(fill="both",expand=True)
         tree.bind("<<TreeviewSelect>>", self.preview)
-        self.empty_label = ttk.Label(tree, text=tr("暂无自定义状态"), foreground="#526477")
+        tree.bind("<Alt-Up>",lambda e:self.move(-1))
+        tree.bind("<Alt-Down>",lambda e:self.move(1))
         edit = ttk.Frame(self)
         edit.pack(fill="x",pady=(12,0))
         ttk.Label(edit,text=tr("新名称")).pack(side="left",padx=(0,8))
         self.new_name = tk.StringVar(self)
-        self.name_box = ttk.Combobox(edit,textvariable=self.new_name,width=18)
+        self.name_box = StatusBox(edit, self.option_colors, textvariable=self.new_name,width=18)
         self.name_box.pack(side="left",fill="x",expand=True)
         self.name_box.bind("<Return>",self.rename)
         self.name_box.bind("<MouseWheel>",lambda e:"break")
@@ -697,9 +785,25 @@ class StatusManager(ttk.Frame):
         selected = self.tree.selection()
         return self.keys[int(selected[0])] if selected else None
 
+    def option_colors(self, label):
+        kind = status_kind(label)
+        if kind in self.builtin_colors:
+            return self.builtin_colors[kind]
+        return self.choices[label.casefold()].colors()
+
+    def move(self, step):
+        key = self.selected_key()
+        if key is not None:
+            i = self.keys.index(key)
+            if 0 <= i+step < len(self.keys):
+                a, b = self.order.index(key), self.order.index(self.keys[i+step])
+                self.order[a],self.order[b] = self.order[b],self.order[a]
+                self.refresh(key)
+        return "break"
+
     def start_rename(self, event=None):
         key = self.selected_key()
-        if key and not self.choices[key].removed:
+        if key in self.choices and not self.choices[key].removed:
             self.new_name.set(self.choices[key].name)
             self.name_box.focus_set()
             self.name_box.selection_range(0,"end")
@@ -716,7 +820,9 @@ class StatusManager(ttk.Frame):
         return name, False
 
     def rename_preview(self, *_):
-        selected = self.choices.get(self.selected_key())
+        key = self.selected_key()
+        selected = self.choices.get(key)
+        builtin = DEFAULT_KEYS.get(key)
         target, merge = self.target()
         enabled = selected and not selected.removed and target and target != selected.name
         self.rename_button.configure(text=tr("合并" if merge else "重命名"))
@@ -736,6 +842,12 @@ class StatusManager(ttk.Frame):
             entries = "1 status entry" if count == 1 else f"{count} status entries"
             hint = (f"Save to update {entries} in this log." if EN
                     else f"点击「保存」后，当前日志中的 {count} 条状态将一起更新。")
+        elif builtin in FIXED_STATUSES:
+            hint = ("This status can move. Its name and colors are fixed." if EN
+                    else "可调整顺序。此状态的名称和配色固定。")
+        elif builtin:
+            hint = ("Change the text and card colors below, or move this status." if EN
+                    else "可调整顺序，也可在下方修改文字颜色和卡片底色。")
         else:
             hint = ("Rename matching entries in this log only." if EN
                     else "重命名会同步更新当前日志中的所有同名状态。")
@@ -747,6 +859,8 @@ class StatusManager(ttk.Frame):
             else:
                 bg,fg = self.choices[target.casefold()].colors()
             self.show_samples(status_label(kind),bg,fg)
+        elif builtin:
+            self.show_samples(status_label(builtin), *self.builtin_colors[builtin])
         elif selected:
             self.show_samples(target if enabled else selected.name,*selected.colors())
         else:
@@ -769,9 +883,12 @@ class StatusManager(ttk.Frame):
                 self.renames[original] = target
         source = self.choices.pop(key)
         if not merge:
+            self.order[self.order.index(key)] = dest
             self.choices[dest] = source._replace(name=target)
-        elif dest in self.choices:
-            self.choices[dest] = self.choices[dest]._replace(removed=False)
+        else:
+            self.order.remove(key)
+            if dest in self.choices:
+                self.choices[dest] = self.choices[dest]._replace(removed=False)
         self.new_name.set("")
         self.refresh(dest)
         return "break"
@@ -780,59 +897,71 @@ class StatusManager(ttk.Frame):
         tree = self.tree
         tree.delete(*tree.get_children())
         self.keys = []
-        for key,choice in self.choices.items():
-            if choice.removed and not self.show_removed.get():
+        for key in self.order:
+            choice = self.choices.get(key)
+            if choice and choice.removed and not self.show_removed.get():
                 continue
             iid = str(len(self.keys))
             self.keys.append(key)
-            bg, fg = choice.colors()
-            name = choice.name + ("  ·  "+tr("已删除") if choice.removed else "")
+            if choice:
+                bg, fg = choice.colors()
+                name = choice.name + ("  ·  "+tr("已删除") if choice.removed else "")
+            else:
+                kind = DEFAULT_KEYS[key]
+                bg, fg = self.builtin_colors[kind]
+                name = status_label(kind)
             tree.tag_configure(iid, foreground=fg, background=bg)
             tree.insert("", "end", iid=iid, values=(name,fg,bg), tags=(iid,))
-        if self.keys:
-            self.empty_label.place_forget()
-            iid = str(self.keys.index(selected) if selected in self.keys else 0)
-            tree.selection_set(iid)
-            tree.focus(iid)
-            tree.see(iid)
-        else:
-            self.empty_label.place(relx=.5, rely=.5, anchor="center")
+        iid = str(self.keys.index(selected) if selected in self.keys else 0)
+        tree.selection_set(iid)
+        tree.focus(iid)
+        tree.see(iid)
         self.preview()
 
     def preview(self, event=None):
-        choice = self.choices.get(self.selected_key())
+        key = self.selected_key()
+        choice = self.choices.get(key)
         enabled = choice and not choice.removed
-        self.name_box.configure(values=[status_label(k) for k in EVENT_NAMES]+[
-            c.name for c in self.choices.values() if c != choice and not c.removed])
+        self.up.state(["disabled"] if key in (None,self.keys[0]) else ["!disabled"])
+        self.down.state(["disabled"] if key in (None,self.keys[-1]) else ["!disabled"])
+        self.name_box.configure(values=status_labels(self.order,self.choices,exclude=key))
         self.name_box.state(["!disabled"] if enabled else ["disabled"])
         self.new_name.set("")
+        allow_colors = enabled or DEFAULT_KEYS.get(key) in EDITABLE_STATUSES
         for button in self.color_buttons:
-            button.state(["!disabled"] if choice and not choice.removed else ["disabled"])
+            button.state(["!disabled"] if allow_colors else ["disabled"])
         self.remove.configure(text=tr("恢复选项" if choice and choice.removed else "删除选项"))
         self.remove.state(["!disabled"] if choice else ["disabled"])
 
     def pick(self, field):
         key = self.selected_key()
-        if key is None:
+        kind = DEFAULT_KEYS.get(key)
+        if key is None or kind in FIXED_STATUSES:
             return
-        choice = self.choices[key]
-        bg,fg = choice.colors()
+        bg,fg = self.builtin_colors[kind] if kind else self.choices[key].colors()
         text = field=="foreground"
         _, color = colorchooser.askcolor(color=fg if text else bg, parent=self.winfo_toplevel(),
                                         title=tr("文字颜色" if text else "卡片底色"))
         if color:
-            self.choices[key] = choice._replace(**{field:color.lower()})
+            if kind:
+                self.builtin_colors[kind] = (bg,color.lower()) if text else (color.lower(),fg)
+            else:
+                self.choices[key] = self.choices[key]._replace(**{field:color.lower()})
             self.refresh(key)
 
     def reset(self):
         key = self.selected_key()
-        if key is not None:
+        kind = DEFAULT_KEYS.get(key)
+        if kind in EDITABLE_STATUSES:
+            self.builtin_colors[kind] = COLORS[kind]
+            self.refresh(key)
+        elif key in self.choices:
             self.choices[key] = self.choices[key]._replace(background=None,foreground=None)
             self.refresh(key)
 
     def toggle_removed(self):
         key = self.selected_key()
-        if key is not None:
+        if key in self.choices:
             choice = self.choices[key]
             self.choices[key] = choice._replace(removed=not choice.removed)
             self.refresh(key)
@@ -864,7 +993,8 @@ class StatusManager(ttk.Frame):
         if path.read_bytes() != raw:
             raise ExternalChangeError()
         check_history(db,log_key(path),raw)
-        return write_change(db,path,raw,updated,limit,before[0][0],"rename",previous,options=options)
+        return write_change(db,path,raw,updated,limit,before[0][0],"rename",previous,options=options,
+                            check_against=None if options.get("allow_multiple",True) else self.records)
 
 
 class Viewer(tk.Tk):
@@ -1534,7 +1664,7 @@ class Viewer(tk.Tk):
             return "break"
         record = self.data[i]
         replacement = None
-        if self.kind == "投稿":
+        if self.kind == "投稿" and sum(s["name"]=="submitted" for s in record["status"]) == 1:
             action = tr("删除本次投稿及全部关联状态")
         else:
             replacement = record.copy()
@@ -1560,8 +1690,9 @@ class Viewer(tk.Tk):
         self.update_period()
 
     def settings(self):
-        if not self.leave():
+        if not self.leave(for_settings=True):
             return
+        pending = self.snapshot() != self.clean
         win = tk.Toplevel(self)
         win.withdraw()
         win.title(tr("设置"))
@@ -1573,7 +1704,7 @@ class Viewer(tk.Tk):
         tabs.add(body, text="Table and startup" if EN else "表格与启动")
         tabs.add(menu_body, text=tr("右键菜单"))
         manager = StatusManager(tabs, self)
-        tabs.add(manager, text=tr("自定义状态"))
+        tabs.add(manager, text=tr("状态管理"))
         body.columnconfigure(0, weight=1)
         ttk.Label(body,text=tr("视图默认值"),font=(FONT,11,"bold")).grid(row=0,column=0,sticky="w")
         for j,key in enumerate(ACTIONS[:2]):
@@ -1631,6 +1762,9 @@ class Viewer(tk.Tk):
                        0 if self.options.get("horizontal_wheel",True) else 1)
         cards = choice(8, "cards", "同格排列", ("左右排列","上下排列"),
                        0 if self.options.get("horizontal_cards",True) else 1)
+        allow_multiple = tk.BooleanVar(win,value=self.options.get("allow_multiple",True))
+        ttk.Checkbutton(body, name="allow_multiple", text=tr("允许一稿多投"),
+                        variable=allow_multiple).grid(row=9,columnspan=3,sticky="w",pady=(8,0))
         remember=tk.BooleanVar(win,value=self.options.get("remember",True))
         ttk.Checkbutton(body,text="Remember window size, position and view" if EN else "记住窗口大小、位置和时间视图",
                         variable=remember).grid(row=16,columnspan=3,sticky="w",pady=3)
@@ -1683,6 +1817,7 @@ class Viewer(tk.Tk):
                 obj["open_at"] = list(OPEN_POSITIONS)[position.current()]
                 obj["horizontal_wheel"] = wheel.current() == 0
                 obj["horizontal_cards"] = cards.current() == 0
+                obj["allow_multiple"] = allow_multiple.get()
                 if remember.get() and "session" in self.options:
                     obj["session"]=self.options["session"]
                 if limit < self.undo_limit:
@@ -1692,6 +1827,12 @@ class Viewer(tk.Tk):
                     self.pending_redo = None
                 if manager.new_name.get().strip():
                     manager.rename()
+                obj["status_order"] = manager.order
+                obj["status_colors"] = {EVENT_NAMES[kind].casefold():list(manager.builtin_colors[kind])
+                                        for kind in EVENT_NAMES if kind in EDITABLE_STATUSES}
+                if pending and manager.renames:
+                    raise ValueError("Save pending edits before renaming statuses." if EN
+                                     else "请先保存当前投稿，再批量重命名状态。")
                 revision = None
                 if manager.choices != manager.original or manager.renames:
                     with history_db() as db:
@@ -1709,6 +1850,7 @@ class Viewer(tk.Tk):
             language_changed = EN != (obj["language"]=="en")
             self.undo_limit = limit
             self.options=obj
+            self.builtin_colors = manager.builtin_colors
             EN = obj["language"]=="en"
             win.destroy()
             self.localize()
@@ -1724,10 +1866,14 @@ class Viewer(tk.Tk):
                                           if s["date"] == old["date"] and s["name"].casefold() == name.casefold()),0)
                     self.kind = status_kind(items[self.position]["name"])
                 self.reindex()
-            if language_changed or revision is not None:
+            if pending:
+                self.refresh_status_fields()
+                if allow_multiple.get():
+                    self.leave()
+            elif language_changed or revision is not None:
                 self.fill()
-            elif manager.choices != manager.original:
-                self.accept_panel()
+            else:
+                self.refresh_status_fields()
             if changed:
                 self.apply_defaults()
             self.redraw_position()
@@ -1902,11 +2048,18 @@ class Viewer(tk.Tk):
         except SAVE_ERRORS as exc:
             populate(None)
             messagebox.showwarning(tr("无法保存状态选项"), str(exc), parent=self)
+        overrides = self.options.get("status_colors",{})
+        if isinstance(overrides,dict):
+            for kind in EDITABLE_STATUSES:
+                colors = overrides.get(EVENT_NAMES[kind].casefold())
+                if (isinstance(colors,list) and len(colors)==2 and
+                        all(isinstance(c,str) and len(c)==7 and c.startswith("#") and
+                            all(ch in "0123456789abcdefABCDEF" for ch in c[1:]) for c in colors)):
+                    self.builtin_colors[kind] = tuple(colors)
         self.preview_hues.clear()
 
     def status_choices(self):
-        return [status_label(kind) for kind in EVENT_NAMES] + [
-            choice.name for choice in self.palette.values() if not choice.removed]
+        return status_labels(ordered_status_keys(self.options,self.palette),self.palette)
 
     def status_colors(self, kind):
         kind = status_kind(kind)
@@ -2166,7 +2319,7 @@ class Viewer(tk.Tk):
         line = ttk.Frame(self.progress_lines if progress else self.lines)
         line.pack(fill="x")
         if progress:
-            a = ttk.Combobox(line, width=22, values=self.status_choices())
+            a = StatusBox(line, self.status_colors, width=22, values=self.status_choices())
             a.preview = None
             # Scrolling over a closed dropdown should not edit the selected record.
             a.bind("<MouseWheel>", self.scroll_editor)
@@ -2296,13 +2449,16 @@ class Viewer(tk.Tk):
     def accept_panel(self):
         self.clean = self.snapshot()
         self.auto_row = None
+        self.refresh_status_fields()
+        self.set_pending(False)
+
+    def refresh_status_fields(self):
         choices = self.status_choices()
         for a,b in self.progress:
             a.configure(values=choices)
             a.preview = None
             self.color_status_row(a,b)
             a.caption.configure(background="#dfe9ef" if a is self.active_status and a.get().strip() else "")
-        self.set_pending(False)
 
     def set_pending(self, pending):
         if self.selected:
@@ -2358,7 +2514,7 @@ class Viewer(tk.Tk):
                 d[k] = v
         return d, position
 
-    def leave(self, quiet=False):
+    def leave(self, quiet=False, *, for_settings=False):
         """Flush pending input before changing selection, opening a log or closing."""
         self.cancel_timer()
         if self.snapshot() == self.clean:
@@ -2374,6 +2530,9 @@ class Viewer(tk.Tk):
             return True
         except SAVE_ERRORS as exc:
             self.set_pending(True)
+            if for_settings and isinstance(exc,SubmissionLimitError):
+                # Let the user turn multiple submissions back on without losing input.
+                return True
             if not quiet:
                 messagebox.showerror(tr("未保存"), f"{exc}\n\n"+tr("请修正输入，或按 Ctrl+Z 撤回尚未写入的修改。"), parent=self)
             return False
@@ -2384,7 +2543,8 @@ class Viewer(tk.Tk):
         same_card = editing and all(
             self.data[index].get(k, "") == record.get(k, "") for k in KEYS)
         self.raw, self.data, self.events, counts, focus = write_record(
-            path, self.raw, self.data, self.undo_limit, index, record, redo=redo)
+            path, self.raw, self.data, self.undo_limit, index, record, redo=redo,
+            allow_multiple=self.options.get("allow_multiple",True))
         self.undo_count, self.redo_count = counts
         if index is not None:
             self.pending_redo = None

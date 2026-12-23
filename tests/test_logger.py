@@ -41,6 +41,7 @@ class LoggerTests(unittest.TestCase):
 
     def destroy(self):
         if self.v is not None:
+            self.v.cancel_timer()
             self.v.destroy()
         self.assertFalse(self.errors)
 
@@ -134,6 +135,210 @@ class LoggerTests(unittest.TestCase):
         manager.tree.selection_set(str(manager.keys.index(name.casefold())))
         self.v.update()
 
+    def set_multiple(self, enabled):
+        win = self.settings()
+        checkbox = next(w for w in descendants(win) if w.winfo_name() == "allow_multiple")
+        if checkbox.instate(["selected"]) != enabled:
+            checkbox.invoke()
+        self.button(win,"Save").invoke()
+        self.v.update()
+
+    def check_popup_colors(self, box, colors):
+        box.tk.call("ttk::combobox::Post", str(box))
+        try:
+            self.v.update()
+            menu = str(box.tk.call("ttk::combobox::PopdownWindow", str(box))) + ".f.l"
+            self.assertEqual(box.tk.call(menu,"size"),len(box["values"]))
+            for i, label in enumerate(box["values"]):
+                bg, fg = colors(label)
+                self.assertEqual(box.tk.call(menu,"get",i),label)
+                for option,expected in (("-foreground",fg),("-selectforeground",fg),("-selectbackground",bg)):
+                    self.assertEqual(str(box.tk.call(menu,"itemcget",i,option)),expected)
+        finally:
+            box.tk.call("ttk::combobox::Unpost", str(box))
+            self.v.update()
+
+    def test_colored_dropdown_order_and_language_persistence(self):
+        path = self.log()
+        v = self.open()
+        self.add_status("With Editor","2026-03-04")
+        self.add_status("Under Review","2026-03-05")
+        self.assertTrue(v.leave())
+        raw = path.read_bytes()
+        win,manager = self.manage()
+        self.select_status(manager,"With Editor")
+        for _ in range(6):
+            manager.up.invoke()
+        self.assertEqual(manager.keys[1],"with editor")
+        self.check_popup_colors(manager.name_box,manager.option_colors)
+        self.select_status(manager,"Submitted")
+        manager.down.invoke()
+        self.button(win,"Cancel").invoke()
+        self.assertEqual(v.status_choices(),[*DEFAULT_EN,"With Editor"])
+        win,manager = self.manage()
+        self.select_status(manager,"With Editor")
+        for _ in range(7):
+            manager.up.invoke()
+        self.assertTrue(manager.up.instate(["disabled"]))
+        self.assertEqual(manager.keys[0],"with editor")
+        self.button(win,"Save").invoke()
+        v.update()
+        self.assertEqual(v.status_choices(),["With Editor",*DEFAULT_EN])
+        self.check_popup_colors(v.progress[-1][0],v.status_colors)
+        self.assertEqual([a.get() for a,b in v.progress],
+                         ["Submitted","With Editor","Under Review",""])
+        self.assertEqual(path.read_bytes(), raw)
+        self.set_choices(language=1)
+        self.close()
+        v = self.open()
+        self.assertEqual(v.status_choices(), ["With Editor",*DEFAULT_ZH])
+        self.check_popup_colors(v.progress[-1][0],v.status_colors)
+        self.assertEqual(path.read_bytes(),raw)
+        v.new_record()
+        v.fields["journal"].insert(0,"Journal")
+        self.assertEqual(v.progress[0][0].get(),"已提交")
+        v.undo()
+
+    def test_review_colors_and_fixed_defaults(self):
+        path = self.log()
+        v = self.open()
+        for i,name in enumerate(DEFAULT_EN[1:5],4):
+            self.add_status(name,f"2026-03-{i:02d}")
+        self.assertTrue(v.leave())
+        raw = path.read_bytes()
+        win,manager = self.manage()
+        for name in ("Submitted","Accepted","Rejected"):
+            self.select_status(manager,name)
+            self.assertTrue(all(b.instate(["disabled"]) for b in manager.color_buttons))
+            with patch("tkinter.colorchooser.askcolor") as ask:
+                manager.pick("foreground")
+                ask.assert_not_called()
+        colors = {}
+        for i, name in enumerate(DEFAULT_EN[1:5]):
+            self.select_status(manager,name)
+            self.assertTrue(manager.remove.instate(["disabled"]))
+            self.assertTrue(manager.name_box.instate(["disabled"]))
+            self.assertTrue(all(b.instate(["!disabled"]) for b in manager.color_buttons))
+            bg, fg = f"#e{i}ebfa", f"#1{i}4488"
+            colors[name] = bg, fg
+            with patch("tkinter.colorchooser.askcolor",side_effect=[(None,fg),(None,bg)]):
+                manager.color_buttons[0].invoke()
+                manager.color_buttons[1].invoke()
+            self.assertEqual(manager.samples[0]["fg"],fg)
+            self.assertEqual(manager.samples[0]["bg"],bg)
+        self.button(win,"Save").invoke()
+        v.update()
+        self.assertEqual(path.read_bytes(),raw)
+        for a,b in v.progress[1:-1]:
+            self.assertEqual(str(a["foreground"]),colors[a.get()][1])
+            self.assertEqual(str(b["foreground"]),colors[a.get()][1])
+        for event, rect in v.targets.values():
+            if event.kind in self.app["EDITABLE_STATUSES"]:
+                self.assertEqual(v.canvas.itemcget(rect,"fill"),colors[self.app["EVENT_NAMES"][event.kind]][0])
+        self.check_popup_colors(v.progress[-1][0],v.status_colors)
+        self.close()
+        v = self.open()
+        for en,zh in zip(DEFAULT_EN,DEFAULT_ZH):
+            expected = colors[en] if en in colors else self.app["COLORS"][self.app["status_kind"](en)]
+            self.assertEqual(v.status_colors(zh),expected)
+        win,manager = self.manage()
+        self.select_status(manager,"Under Review")
+        manager.reset()
+        self.button(win,"Save").invoke()
+        self.assertEqual(v.status_colors("Under Review"),self.app["COLORS"]["外审中"])
+        self.assertEqual(v.status_colors("大修"),colors["Major Revision"])
+
+    def test_repeat_submitted_default_and_single_card_deletion(self):
+        path = self.log()
+        v = self.open()
+        win = self.settings()
+        self.assertTrue(next(w for w in descendants(win) if w.winfo_name()=="allow_multiple").instate(["selected"]))
+        self.button(win,"Cancel").invoke()
+        self.add_status("Submitted","2026-03-08")
+        self.wait()
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.assertEqual([s["date"] for s in json.loads(path.read_bytes())[1]["status"]],
+                         ["2026-03-03","2026-03-08"])
+        self.close()
+        v = self.open()
+        self.click(next(r for e,r in v.targets.values() if e.index==1 and e.position==1))
+        v.canvas.focus_force()
+        v.update()
+        with patch("tkinter.messagebox.askyesno",return_value=True):
+            v.delete_card(None)
+        self.assertEqual(len(v.data),2)
+        self.assertEqual(len(v.data[1]["status"]),1)
+        v.undo()
+        self.assertEqual(len(v.data[1]["status"]),2)
+        v.redo()
+        self.assertEqual(len(v.data[1]["status"]),1)
+
+    def test_multiple_off_prevents_repeats_and_can_reenable_with_pending_input(self):
+        path = self.log()
+        v = self.open()
+        self.set_multiple(False)
+        self.close()
+        v = self.open()
+        self.assertFalse(v.options["allow_multiple"])
+        raw = path.read_bytes()
+        self.add_status("已提交","2026-03-20")
+        self.assertFalse(v.leave(quiet=True))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(path.read_bytes(),raw)
+        self.set_multiple(True)
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.assertEqual(v.data[1]["status"][-1],{"name":"submitted","date":"2026-03-20"})
+        self.set_multiple(False)
+        self.close()
+        v = self.open()
+        self.assertEqual(len(v.data[1]["status"]),2)
+        v.fields["title"].insert(0,"Still editable")
+        self.assertTrue(v.leave())
+        self.add_status("Submitted","2026-03-21")
+        self.assertFalse(v.leave(quiet=True))
+        v.undo()
+        self.assertEqual(v.fields["title"].get(),"Still editable")
+
+    def test_multiple_off_allows_resubmission_after_a_decision(self):
+        path = self.log()
+        v = self.open()
+        self.set_multiple(False)
+        raw = path.read_bytes()
+        v.new_record()
+        v.fields["id"].value.set("2")
+        v.fields["journal"].value.set("Gamma")
+        v.progress[0][1].value.set("2026-03-09")
+        self.assertFalse(v.leave(quiet=True))
+        self.assertEqual(path.read_bytes(),raw)
+        v.undo()
+        self.click(self.card(1))
+        self.add_status("Rejected","2026-03-10")
+        self.assertTrue(v.leave())
+        v.new_record()
+        v.fields["id"].value.set("2")
+        v.fields["journal"].value.set("Gamma")
+        v.progress[0][1].value.set("2026-03-09")
+        self.assertFalse(v.leave(quiet=True))
+        v.progress[0][1].value.set("2026-03-10")
+        self.assertTrue(v.leave())
+        self.assertEqual(v.data[-1]["journal"],"Gamma")
+        self.assertEqual(len(v.data),3)
+        v.fields["title"].value.set("Edit")
+        self.assertTrue(v.leave())
+        v.undo()
+        v.redo()
+        self.assertEqual(v.data[-1]["title"],"Edit")
+
+    def test_existing_parallel_records_remain_editable_while_off(self):
+        self.status_log()
+        v = self.open()
+        self.set_multiple(False)
+        v.fields["title"].value.set("Corrected title")
+        self.assertTrue(v.leave())
+        self.add_status("Rejected","2026-04-16")
+        self.assertTrue(v.leave())
+        self.assertEqual(len(v.data),3)
+        self.assertEqual(v.data[-1]["status"][-1]["name"],"rejected")
     def test_status_rename_all_records_preserves_dates_colors_and_other_logs(self):
         other = self.status_log().rename(self.root/"other.json")
         original = other.read_bytes()
@@ -322,18 +527,20 @@ class LoggerTests(unittest.TestCase):
         v = self.open()
         win, manager = self.manage()
         self.assertTrue(manager.remove.instate(["disabled"]))
-        self.assertFalse(manager.keys)
+        self.assertEqual(manager.keys, list(self.app["DEFAULT_KEYS"]))
         self.button(win, "Cancel").invoke()
         self.add_status("With Editro","2026-03-06")
         self.assertTrue(v.leave())
         raw, count = path.read_bytes(), v.undo_count
         win, manager = self.manage()
-        self.assertEqual(manager.keys, ["with editro"])
+        self.assertIn("with editro", manager.keys)
+        self.select_status(manager,"With Editro")
         manager.remove.invoke()
-        self.assertFalse(manager.keys)
+        self.assertNotIn("with editro",manager.keys)
         self.button(win, "Cancel").invoke()
         self.assertIn("With Editro", v.status_choices())
         win, manager = self.manage()
+        self.select_status(manager,"With Editro")
         manager.remove.invoke()
         self.button(win, "Save").invoke()
         self.assertEqual(v.status_choices(), list(DEFAULT_EN))
@@ -351,7 +558,8 @@ class LoggerTests(unittest.TestCase):
         win, manager = self.manage()
         manager.show_removed.set(True)
         manager.refresh()
-        self.assertEqual(manager.keys, ["with editro"])
+        self.assertIn("with editro",manager.keys)
+        self.select_status(manager,"With Editro")
         self.assertEqual(manager.remove["text"],"Restore choice")
         manager.remove.invoke()
         self.button(win, "Save").invoke()
@@ -366,6 +574,7 @@ class LoggerTests(unittest.TestCase):
         raw = path.read_bytes()
         original = v.status_colors("Review")
         win, manager = self.manage()
+        self.select_status(manager,"Review")
         with patch("tkinter.colorchooser.askcolor",return_value=(None,None)):
             manager.color_buttons[0].invoke()
         self.assertEqual(manager.choices, manager.original)
@@ -389,10 +598,12 @@ class LoggerTests(unittest.TestCase):
         v = self.open()
         self.assertEqual(v.status_colors("Review"), (bg,fg))
         win, manager = self.manage()
+        self.select_status(manager,"Review")
         manager.reset()
         self.button(win, "Cancel").invoke()
         self.assertEqual(v.status_colors("Review"),(bg,fg))
         win, manager = self.manage()
+        self.select_status(manager,"Review")
         manager.reset()
         self.button(win, "Save").invoke()
         self.assertEqual(v.status_colors("Review"),original)
@@ -415,6 +626,7 @@ class LoggerTests(unittest.TestCase):
         self.add_status("Editorial Check","2026-04-03")
         self.assertTrue(v.leave())
         win, manager = self.manage()
+        self.select_status(manager,"Editorial Check")
         manager.remove.invoke()
         with patch("os.replace",side_effect=PermissionError),patch("tkinter.messagebox.showerror") as alert:
             self.button(win, "Save").invoke()
@@ -916,7 +1128,7 @@ class LoggerTests(unittest.TestCase):
         raw = path.read_bytes()
         v = self.open()
         for name, date in (("With Editor",""), ("","2026-03-10"), ("With Editor","2026-02-30"),
-                           ("With Editor","2026-01-02"), ("submitted","2026-03-09")):
+                           ("With Editor","2026-01-02")):
             a,b = v.progress[-1]
             a.value.set(name)
             b.value.set(date)
@@ -940,7 +1152,8 @@ class LoggerTests(unittest.TestCase):
         accepted = {"name":"accepted","date":"2026-05-05"}
         custom = {"name":"修改后再审","date":"2026-05-05"}
         self.assertEqual(read([accepted,custom,submitted])["status"], [submitted,custom,accepted])
-        for invalid in ([], [custom], [submitted,submitted], [submitted,{"name":3,"date":"2026-05-05"}],
+        self.assertEqual(read([submitted,submitted])["status"],[submitted,submitted])
+        for invalid in ([], [custom], [submitted,{"name":3,"date":"2026-05-05"}],
                         [submitted, {"name":"missing date"}], [submitted, accepted, accepted],
                         [submitted, {"name":"With Editor","date":"2026-04-04"}]):
             with self.assertRaises(ValueError):
