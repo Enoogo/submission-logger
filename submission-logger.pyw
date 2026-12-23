@@ -1,5 +1,6 @@
 import json
 import colorsys
+import re
 import random
 import hashlib
 import sqlite3
@@ -60,6 +61,13 @@ TRANSLATIONS = {
     '恢复选项': 'Restore choice',
     '文字颜色': 'Text color',
     '卡片底色': 'Card color',
+    '请输入六位十六进制颜色码，例如 #3354aa。': 'Enter a six-digit hex color such as #3354aa.',
+    '自动保存': 'Autosave',
+    '停顿约一秒后写入日志。': 'Write edits after about one second.',
+    '按 Ctrl+S 保存全部修改。': 'Press Ctrl+S to save all edits.',
+    '保存更改': 'Save changes',
+    '当前日志有未保存的更改，是否保存？': 'Save changes to the current log?',
+    '保存失败。更改仍保留在窗口中。': 'Could not save. Your changes are still in this window.',
     '重置配色': 'Reset colors',
     '进行中': 'In progress',
     '已出结果': 'Decided',
@@ -312,6 +320,13 @@ def muted(color):
     return "#" + "".join(f"{round(int(color[i:i+2],16)*.55+250*.45):02x}" for i in (1,3,5))
 
 
+def hex_color(value):
+    digits = value.strip().removeprefix("#")
+    if re.fullmatch(r"[0-9a-fA-F]{6}", digits):
+        return "#" + digits.lower()
+    return None
+
+
 class StatusChoice(NamedTuple):
     name: str
     hue: int
@@ -492,10 +507,13 @@ def check_submission_limits(records, original):
 
 
 @contextmanager
-def history_db():
+def history_db(buffer=None):
     """Serialize modifications by windows that share the same settings folder."""
-    CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(CONFIG.with_name("undo.sqlite3"), timeout=2)
+    if buffer is None:
+        CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(CONFIG.with_name("undo.sqlite3"), timeout=2)
+    else:
+        db = buffer.db
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -512,7 +530,8 @@ def history_db():
                 removed INTEGER NOT NULL DEFAULT 0)""")
             yield db
     finally:
-        db.close()
+        if buffer is None:
+            db.close()
 
 
 class ExternalChangeError(OSError):
@@ -607,6 +626,104 @@ def save_choices(db, changes):
             (key,choice.background,choice.foreground,choice.removed))
 
 
+class PendingLog:
+    """A private working copy of one log's history and status choices until Ctrl+S."""
+    def __init__(self, path, raw, records):
+        self.path = path
+        self.key = log_key(path)
+        self.saved_raw = raw
+        self.saved = records
+        self.originals = list(records)
+        self.deleted = []
+        self.dirty = set()
+        self.db = sqlite3.connect(":memory:")
+        with history_db() as disk, history_db(self):
+            self.history_heads = self.heads(disk)
+            self.copy_steps(disk, self.db)
+            self.choices = read_choices(disk)
+            save_choices(self.db, self.choices)
+
+    def heads(self, db):
+        return tuple(db.execute(f"SELECT max(step) FROM {table} WHERE log=?",
+                                (self.key,)).fetchone()[0] for table in ("undo","redo"))
+
+    def copy_steps(self, source, target):
+        for table in ("undo","redo"):
+            target.execute(f"DELETE FROM {table} WHERE log=?", (self.key,))
+            rows = source.execute(f"""SELECT log,digest,pos,action,previous FROM {table}
+                                    WHERE log=? ORDER BY step""", (self.key,))
+            target.executemany(f"""INSERT INTO {table}(log,digest,pos,action,previous)
+                                   VALUES(?,?,?,?,?)""", rows)
+
+    def track(self, before, after, index):
+        # Keep each surviving submission paired with its disk version after a deletion.
+        if len(after) < len(before):
+            self.deleted.append((index,before[index],self.originals.pop(index)))
+        elif len(after) > len(before):
+            original = None
+            for i in range(len(self.deleted)-1,-1,-1):
+                pos, record, baseline = self.deleted[i]
+                if pos == index and record == after[index]:
+                    original = baseline
+                    self.deleted.pop(i)
+                    break
+            self.originals.insert(index,original)
+        if after == self.saved:
+            self.originals = list(self.saved)
+            self.deleted.clear()
+        self.dirty = {i for i,record in enumerate(after) if record != self.originals[i]}
+
+    def resize(self, limit):
+        with history_db() as disk:
+            self.history_heads = self.heads(disk)
+        with self.db:
+            trim_history(self.db,self.key,limit)
+
+    def save_status_settings(self, current, changes, options):
+        # Explicit preference changes for existing names survive discarding log edits.
+        # A new or renamed status that only exists in this draft stays with the draft.
+        direct = {k:v for k,v in changes.items() if current.get(k) == self.choices.get(k)}
+        if not direct:
+            save_preferences(options)
+            return
+        with history_db() as disk:
+            stored = read_choices(disk)
+            if any(stored.get(k) != self.choices.get(k) for k in direct):
+                raise ValueError(tr("自定义状态已在其他窗口修改，请重新打开设置。"))
+            save_choices(disk,direct)
+            save_preferences(options)
+        for key,choice in direct.items():
+            if choice is None:
+                self.choices.pop(key,None)
+            else:
+                self.choices[key] = choice
+
+    def save(self, raw, limit):
+        with history_db() as disk:
+            if self.saved_raw is not None and self.path.read_bytes() != self.saved_raw:
+                raise ExternalChangeError()
+            if self.history_heads != self.heads(disk):
+                raise ValueError(tr("撤回历史已更改，请刷新日志。"))
+            working = read_choices(self.db)
+            changes = {k:working.get(k) for k in dict.fromkeys([*working,*self.choices])
+                       if self.choices.get(k) != working.get(k)}
+            stored = read_choices(disk)
+            for key in list(changes):
+                if stored.get(key) != self.choices.get(key):
+                    if key not in self.choices and key in working:
+                        # Another window already assigned colors for this new status.
+                        del changes[key]
+                    elif stored.get(key) != changes[key]:
+                        raise ValueError(tr("自定义状态已在其他窗口修改，请重新打开设置。"))
+            save_choices(disk,changes)
+            self.copy_steps(self.db,disk)
+            trim_history(disk,self.key,limit)
+            replace_log(self.path,self.saved_raw,raw)
+
+    def close(self):
+        self.db.close()
+
+
 def renamed_statuses(record, renames):
     """Merge names within one submission, retaining distinct dates and unrelated duplicates."""
     history = record["status"]
@@ -642,7 +759,7 @@ def restore_rename(db, updated, saved):
 
 
 def write_change(db, path, raw, updated, limit, index, action, previous, source=None, *,
-                 options=None, check_against=None):
+                 options=None, check_against=None, buffer=None):
     """Write one log revision and its inverse in the caller's history transaction."""
     key = log_key(path)
     parsed, events = parse_records(updated)
@@ -663,14 +780,15 @@ def write_change(db, path, raw, updated, limit, index, action, previous, source=
     counts = history_count(db, key)
     if options is not None:
         save_preferences(options)
-    replace_log(path, raw, new_raw)
+    if buffer is None:
+        replace_log(path, raw, new_raw)
     return new_raw, parsed, events, counts, index
 
 
-def write_record(path, raw, data, limit, index=None, record=None, *, redo=False, allow_multiple=True):
+def write_record(path, raw, data, limit, index=None, record=None, *, redo=False, allow_multiple=True, buffer=None):
     """Apply a change, or replay a saved step and push its inverse to the other stack."""
     key = log_key(path)
-    with history_db() as db:
+    with history_db(buffer) as db:
         check_history(db, key, raw)
         updated = data.copy()
         source = None
@@ -684,7 +802,7 @@ def write_record(path, raw, data, limit, index=None, record=None, *, redo=False,
             db.execute(f"DELETE FROM {source} WHERE step=?", (step_id,))
             if action == "rename":
                 previous = restore_rename(db, updated, json.loads(previous))
-                return write_change(db,path,raw,updated,limit,index,action,previous,source)
+                return write_change(db,path,raw,updated,limit,index,action,previous,source,buffer=buffer)
             # Each stored step describes the operation being reversed.
             action = {"insert":"delete", "delete":"insert", "edit":"edit"}[action]
             record = json.loads(previous) if previous is not None else None
@@ -703,7 +821,7 @@ def write_record(path, raw, data, limit, index=None, record=None, *, redo=False,
 
         check = not allow_multiple and source is None and action != "delete"
         return write_change(db,path,raw,updated,limit,index,action,previous,source,
-                            check_against=data if check else None)
+                            check_against=data if check else None, buffer=buffer)
 
 
 class StatusManager(ttk.Frame):
@@ -729,15 +847,24 @@ class StatusManager(ttk.Frame):
                         command=self.refresh).pack(side="right")
         pane = ttk.Frame(self)
         pane.pack(fill="both", expand=True)
+        self.hex_entries = {}
+        self.hex_errors = {}
+        self.layout_job = None
+        ttk.Style(self).configure("Status.Treeview", rowheight=Font(self,family=FONT,size=10).metrics("linespace")+10)
         tree = self.tree = ttk.Treeview(pane, columns=("name","fg","bg"), show="headings",
-                                         selectmode="browse", height=9)
-        for col,label,width in (("name","状态",180),("fg","文字颜色",88),("bg","卡片底色",88)):
+                                         selectmode="browse", height=8, style="Status.Treeview")
+        for col,label,width in (("name","状态",180),("fg","文字颜色",104),("bg","卡片底色",104)):
             align = "w" if col=="name" else "center"
             tree.heading(col, text=tr(label), anchor=align)
             tree.column(col, width=width, stretch=col=="name", anchor=align)
         scroll = ttk.Scrollbar(pane, command=tree.yview)
         scroll.pack(side="right",fill="y")
-        tree.configure(yscrollcommand=scroll.set)
+        def scrolled(first, last):
+            scroll.set(first,last)
+            self.layout_entries()
+        tree.configure(yscrollcommand=scrolled)
+        tree.bind("<Configure>",self.layout_entries)
+        tree.bind("<Map>",self.layout_entries)
         tree.pack(fill="both",expand=True)
         tree.bind("<<TreeviewSelect>>", self.preview)
         tree.bind("<Alt-Up>",lambda e:self.move(-1))
@@ -776,14 +903,110 @@ class StatusManager(ttk.Frame):
             self.color_buttons.append(button)
         self.remove = ttk.Button(buttons, command=self.toggle_removed, width=-10)
         self.remove.pack(side="right")
-        note = ("Remove a choice to take it off the dropdown. Existing records keep their names and dates."
-                if EN else "删除选项只影响下拉列表，已有记录的名称和日期会保留。")
-        ttk.Label(self,text=note,wraplength=395,foreground="#526477").pack(anchor="w",pady=(12,0))
+        note = ("Enter a hex code such as #3354aa or use the color pickers."
+                if EN else "可以直接输入六位色码（如 #3354aa），也可以点击按钮选色。")
+        ttk.Label(self,text=note,wraplength=465,foreground="#526477").pack(anchor="w",pady=(12,0))
         self.refresh()
 
     def selected_key(self):
         selected = self.tree.selection()
         return self.keys[int(selected[0])] if selected else None
+
+    def layout_entries(self, event=None):
+        if self.layout_job is None:
+            self.layout_job = self.after_idle(self.place_entries)
+
+    def destroy(self):
+        if self.layout_job is not None:
+            self.after_cancel(self.layout_job)
+            self.layout_job = None
+        super().destroy()
+
+    def place_entries(self):
+        self.layout_job = None
+        for (key,field), entry in self.hex_entries.items():
+            box = self.tree.bbox(entry.row, "fg" if field=="foreground" else "bg")
+            if box:
+                x,y,width,height = box
+                entry.place(x=x+4, y=y+2, width=width-8, height=height-4)
+            else:
+                entry.place_forget()
+
+    def make_hex_entry(self, iid, key, field, color, editable):
+        slot = (key, field)
+        value = tk.StringVar(self, self.hex_errors.get(slot,color))
+        entry = self.hex_entries[slot] = tk.Entry(
+            self.tree, textvariable=value, font=("Consolas",10), justify="center", bd=0,
+            highlightthickness=1, highlightbackground="#c8d4dd", highlightcolor=TEAL,
+            fg=INK, readonlybackground="#eef1f4", exportselection=False)
+        entry.row, entry.value = iid, value
+        if not editable:
+            entry.configure(state="readonly", fg="#647484")
+
+        def activate(event):
+            if event.type == tk.EventType.ButtonPress and entry.focus_get() is entry:
+                return
+            if self.tree.selection() != (iid,):
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+            entry.focus_set()
+            if hex_color(value.get()):
+                entry.initial = value.get()
+            entry.selection_range(0,"end")
+            entry.icursor("end")
+            return "break"
+
+        def changed(*_):
+            code = hex_color(value.get())
+            entry.configure(highlightbackground="#c8d4dd" if code else UNSAVED,
+                            highlightcolor=TEAL if code else UNSAVED)
+            if not code:
+                self.hex_errors[slot] = value.get()
+                return
+            self.hex_errors.pop(slot,None)
+            self.apply_color(key,field,code)
+            bg,fg = self.builtin_colors[DEFAULT_KEYS[key]] if key in DEFAULT_KEYS else self.choices[key].colors()
+            self.tree.tag_configure(iid,foreground=fg,background=bg)
+            self.tree.set(iid,"fg" if field=="foreground" else "bg",code)
+            self.rename_preview()
+
+        def finish(event):
+            if slot not in self.hex_errors:
+                value.set(hex_color(value.get()))
+                self.tree.focus_set()
+            else:
+                self.bell()
+            return "break"
+
+        def escape(event):
+            value.set(getattr(entry,"initial",color))
+            self.tree.focus_set()
+            return "break"
+
+        entry.bind("<Button-1>",activate)
+        entry.bind("<FocusIn>",activate)
+        entry.bind("<Return>",finish)
+        entry.bind("<Escape>",escape)
+        entry.bind("<MouseWheel>",lambda e:self.tree.yview_scroll(-int(e.delta/120),"units") or "break")
+        if editable:
+            trace = value.trace_add("write",changed)
+            entry.bind("<Destroy>",lambda e:value.trace_remove("write",trace))
+            if slot in self.hex_errors:
+                changed()
+
+    def validate_colors(self):
+        if not self.hex_errors:
+            return True
+        self.master.select(self)
+        key,field = next(iter(self.hex_errors))
+        entry = self.hex_entries[key,field]
+        self.tree.selection_set(entry.row)
+        self.tree.see(entry.row)
+        self.update_idletasks()
+        messagebox.showerror(tr("设置未保存"),tr("请输入六位十六进制颜色码，例如 #3354aa。"),
+                             parent=self.winfo_toplevel())
+        entry.focus_set()
+        return False
 
     def option_colors(self, label):
         kind = status_kind(label)
@@ -872,7 +1095,7 @@ class StatusManager(ttk.Frame):
 
     def rename(self, event=None):
         key = self.selected_key()
-        if key is None or self.rename_button.instate(["disabled"]):
+        if key is None or self.rename_button.instate(["disabled"]) or not self.validate_colors():
             return "break"
         target, merge = self.target()
         dest = target.casefold()
@@ -895,6 +1118,9 @@ class StatusManager(ttk.Frame):
 
     def refresh(self, selected=None):
         tree = self.tree
+        for entry in self.hex_entries.values():
+            entry.destroy()
+        self.hex_entries.clear()
         tree.delete(*tree.get_children())
         self.keys = []
         for key in self.order:
@@ -912,11 +1138,15 @@ class StatusManager(ttk.Frame):
                 name = status_label(kind)
             tree.tag_configure(iid, foreground=fg, background=bg)
             tree.insert("", "end", iid=iid, values=(name,fg,bg), tags=(iid,))
+            editable = (not choice.removed) if choice else kind in EDITABLE_STATUSES
+            self.make_hex_entry(iid,key,"foreground",fg,editable)
+            self.make_hex_entry(iid,key,"background",bg,editable)
         iid = str(self.keys.index(selected) if selected in self.keys else 0)
         tree.selection_set(iid)
         tree.focus(iid)
         tree.see(iid)
         self.preview()
+        self.layout_entries()
 
     def preview(self, event=None):
         key = self.selected_key()
@@ -933,6 +1163,14 @@ class StatusManager(ttk.Frame):
         self.remove.configure(text=tr("恢复选项" if choice and choice.removed else "删除选项"))
         self.remove.state(["!disabled"] if choice else ["disabled"])
 
+    def apply_color(self, key, field, color):
+        kind = DEFAULT_KEYS.get(key)
+        if kind in EDITABLE_STATUSES:
+            bg,fg = self.builtin_colors[kind]
+            self.builtin_colors[kind] = (bg,color) if field=="foreground" else (color,fg)
+        elif key in self.choices and not self.choices[key].removed:
+            self.choices[key] = self.choices[key]._replace(**{field:color})
+
     def pick(self, field):
         key = self.selected_key()
         kind = DEFAULT_KEYS.get(key)
@@ -943,14 +1181,14 @@ class StatusManager(ttk.Frame):
         _, color = colorchooser.askcolor(color=fg if text else bg, parent=self.winfo_toplevel(),
                                         title=tr("文字颜色" if text else "卡片底色"))
         if color:
-            if kind:
-                self.builtin_colors[kind] = (bg,color.lower()) if text else (color.lower(),fg)
-            else:
-                self.choices[key] = self.choices[key]._replace(**{field:color.lower()})
+            self.hex_errors.pop((key,field),None)
+            self.apply_color(key,field,color.lower())
             self.refresh(key)
 
     def reset(self):
         key = self.selected_key()
+        for field in ("foreground","background"):
+            self.hex_errors.pop((key,field),None)
         kind = DEFAULT_KEYS.get(key)
         if kind in EDITABLE_STATUSES:
             self.builtin_colors[kind] = COLORS[kind]
@@ -961,20 +1199,23 @@ class StatusManager(ttk.Frame):
 
     def toggle_removed(self):
         key = self.selected_key()
-        if key in self.choices:
+        if key in self.choices and self.validate_colors():
             choice = self.choices[key]
             self.choices[key] = choice._replace(removed=not choice.removed)
             self.refresh(key)
 
-    def save(self, db, path, raw, limit, options):
+    def save(self, db, path, raw, limit, options, buffer=None):
         changes = {key:self.choices.get(key) for key in self.original.keys() | self.choices.keys()
                    if self.choices.get(key) != self.original.get(key)}
         current = read_choices(db)
         if any(current.get(k) != self.original.get(k) for k in changes):
             raise ValueError(tr("自定义状态已在其他窗口修改，请重新打开设置。"))
         save_choices(db, changes)
-        if not self.renames or path is None:
-            save_preferences(options)
+        if not (self.renames.keys() & self.counts.keys()) or path is None:
+            if buffer is not None:
+                buffer.save_status_settings(current, changes, options)
+            else:
+                save_preferences(options)
             return None
         updated = self.records.copy()
         before = []
@@ -990,11 +1231,12 @@ class StatusManager(ttk.Frame):
         keys = changes.keys() & (self.renames.keys() | {v.casefold() for v in self.renames.values()})
         previous = json.dumps({"records":before, "choices":{k:self.original.get(k) for k in keys},
                                "expected":{k:changes[k] for k in keys}},ensure_ascii=False)
-        if path.read_bytes() != raw:
+        if buffer is None and path.read_bytes() != raw:
             raise ExternalChangeError()
         check_history(db,log_key(path),raw)
         return write_change(db,path,raw,updated,limit,before[0][0],"rename",previous,options=options,
-                            check_against=None if options.get("allow_multiple",True) else self.records)
+                            check_against=None if options.get("allow_multiple",True) else self.records,
+                            buffer=buffer)
 
 
 class Viewer(tk.Tk):
@@ -1006,6 +1248,8 @@ class Viewer(tk.Tk):
         self.option_add("*Font", (FONT, 10))
         self.card_font = Font(self, family="Segoe UI", size=10, weight="bold")
         self.options = preferences()
+        self.options["autosave"] = self.options.get("autosave") is True
+        self.buffer = None
         self.undo_limit = self.options.get("undo_limit", DEFAULT_UNDO)
         if type(self.undo_limit) is not int or not 0 <= self.undo_limit <= MAX_UNDO:
             self.undo_limit = DEFAULT_UNDO
@@ -1119,7 +1363,7 @@ class Viewer(tk.Tk):
         url.configure(foreground=URL_COLOR)
         url.value.trace_add("write", self.link_cursor)
         url.bind("<Control-Button-1>",self.browse)
-        self.bind("<Control-s>",lambda e:self.leave())
+        self.bind("<Control-s>",self.save_shortcut)
         self.bind("<Control-z>",self.undo)
         self.bind("<Control-Shift-Z>", self.redo)
         self.bind("<Control-Shift-z>", self.redo)
@@ -1340,8 +1584,74 @@ class Viewer(tk.Tk):
         if event.widget is self and self.state()=="normal":
             self.normal_geometry=self.geometry()
 
+    def dirty(self):
+        return (self.snapshot() != self.clean or
+                (self.buffer is not None and self.data != self.buffer.saved))
+
+    def working_path(self):
+        if self.buffer is not None:
+            return self.buffer.path
+        return self.path or LOG_DIR / datetime.now().strftime("submissions-%Y%m%d-%H%M%S-%f.json")
+
+    def start_buffer(self):
+        if self.buffer is None:
+            self.buffer = PendingLog(self.working_path(),self.raw,self.data)
+
+    def drop_buffer(self):
+        if self.buffer is not None:
+            self.buffer.close()
+            self.buffer = None
+
+    def flush_buffer(self):
+        if self.buffer is None:
+            return True
+        try:
+            if self.data == self.buffer.saved:
+                # Do not rewrite untouched legacy JSON or create an empty draft log.
+                if self.options["autosave"]:
+                    self.raw = self.buffer.saved_raw
+                    self.drop_buffer()
+                    self.undo_count, self.redo_count = (history_size(self.path,self.raw,self.undo_limit)
+                                                        if self.path else (0,0))
+                return True
+            self.buffer.save(self.raw,self.undo_limit)
+        except SAVE_ERRORS as exc:
+            self.set_pending(True)
+            messagebox.showerror(tr("未保存"),f"{exc}\n\n"+tr("保存失败。更改仍保留在窗口中。"),parent=self)
+            return False
+        new_file = self.path is None
+        self.path = self.buffer.path
+        self.drop_buffer()
+        self.set_pending(False)
+        if new_file:
+            self.redraw_position()
+        return True
+
+    def save_log(self):
+        return self.leave() and self.flush_buffer()
+
+    def save_shortcut(self,event=None):
+        self.save_log()
+        return "break"
+
+    def confirm_leave(self):
+        if self.options["autosave"]:
+            return self.save_log()
+        if not self.dirty():
+            return True
+        answer = messagebox.askyesnocancel(tr("保存更改"),tr("当前日志有未保存的更改，是否保存？"),
+                                           parent=self,default="yes")
+        if answer is None:
+            return False
+        return not answer or self.save_log()
+
+    def destroy(self):
+        self.cancel_timer()
+        self.drop_buffer()
+        super().destroy()
+
     def close_viewer(self):
-        if not self.leave():
+        if not self.confirm_leave():
             return
         if self.options.get("remember",True):
             obj=preferences()
@@ -1521,9 +1831,10 @@ class Viewer(tk.Tk):
         return "break"
 
     def refresh(self):
+        if not self.load():
+            return
         self.manual_widths.clear(); self.manual_heights.clear()
         self.id_width=90
-        self.load()
         self.redraw_position()
         self.canvas.config(cursor="arrow")
 
@@ -1765,6 +2076,14 @@ class Viewer(tk.Tk):
         allow_multiple = tk.BooleanVar(win,value=self.options.get("allow_multiple",True))
         ttk.Checkbutton(body, name="allow_multiple", text=tr("允许一稿多投"),
                         variable=allow_multiple).grid(row=9,columnspan=3,sticky="w",pady=(8,0))
+        autosave = tk.BooleanVar(win,value=self.options["autosave"])
+        save_hint = ttk.Label(body,foreground="#526477")
+        def update_save_hint():
+            save_hint.configure(text=tr("停顿约一秒后写入日志。" if autosave.get() else "按 Ctrl+S 保存全部修改。"))
+        ttk.Checkbutton(body,name="autosave",text=tr("自动保存"),variable=autosave,
+                        command=update_save_hint).grid(row=10,column=0,sticky="w",pady=(6,0))
+        save_hint.grid(row=10,column=1,columnspan=2,sticky="w",pady=(6,0))
+        update_save_hint()
         remember=tk.BooleanVar(win,value=self.options.get("remember",True))
         ttk.Checkbutton(body,text="Remember window size, position and view" if EN else "记住窗口大小、位置和时间视图",
                         variable=remember).grid(row=16,columnspan=3,sticky="w",pady=3)
@@ -1787,6 +2106,8 @@ class Viewer(tk.Tk):
                 return
             try:
                 resize_history(0)
+                if self.buffer is not None:
+                    self.buffer.resize(0)
             except SAVE_ERRORS as exc:
                 messagebox.showerror(tr("设置未保存"),str(exc),parent=win)
                 return
@@ -1799,6 +2120,8 @@ class Viewer(tk.Tk):
 
         def save():
             global EN
+            if not manager.validate_colors():
+                return
             try:
                 limit = int(steps.get())
                 if not 0 <= limit <= MAX_UNDO:
@@ -1818,10 +2141,13 @@ class Viewer(tk.Tk):
                 obj["horizontal_wheel"] = wheel.current() == 0
                 obj["horizontal_cards"] = cards.current() == 0
                 obj["allow_multiple"] = allow_multiple.get()
+                obj["autosave"] = autosave.get()
                 if remember.get() and "session" in self.options:
                     obj["session"]=self.options["session"]
                 if limit < self.undo_limit:
                     resize_history(limit)
+                    if self.buffer is not None:
+                        self.buffer.resize(limit)
                     self.undo_count = min(self.undo_count, limit)
                     self.redo_count = min(self.redo_count, limit)
                     self.pending_redo = None
@@ -1835,8 +2161,11 @@ class Viewer(tk.Tk):
                                      else "请先保存当前投稿，再批量重命名状态。")
                 revision = None
                 if manager.choices != manager.original or manager.renames:
-                    with history_db() as db:
-                        revision = manager.save(db, self.path, self.raw, limit, obj)
+                    if not obj["autosave"] and manager.renames.keys() & manager.counts.keys():
+                        self.start_buffer()
+                    with history_db(self.buffer) as db:
+                        revision = manager.save(db, self.working_path() if self.buffer else self.path,
+                                                self.raw, limit, obj, self.buffer)
                     self.palette = manager.choices
                 else:
                     save_preferences(obj)
@@ -1856,6 +2185,8 @@ class Viewer(tk.Tk):
             self.localize()
             if revision is not None:
                 self.raw, self.data, self.events, counts, _ = revision
+                if self.buffer is not None:
+                    self.buffer.track(manager.records,self.data,revision[-1])
                 self.undo_count, self.redo_count = counts
                 self.pending_redo = None
                 if self.current is not None:
@@ -1877,6 +2208,8 @@ class Viewer(tk.Tk):
             if changed:
                 self.apply_defaults()
             self.redraw_position()
+            if self.options["autosave"] and not pending:
+                self.flush_buffer()
         actions = ttk.Frame(win,padding=12)
         actions.pack(fill="x")
         ttk.Button(actions,text=tr("保存"),command=save).pack(side="right")
@@ -1983,41 +2316,53 @@ class Viewer(tk.Tk):
             self.load(Path(path))
 
     def load(self, path=None):
-        if not self.leave():
-            return
+        if not self.confirm_leave():
+            return False
         opening = path is not None
         path = path or self.path
         if path is None:
-            self.draw(preserve=self.draft)
-            return
+            self.drop_buffer()
+            self.raw, self.data, self.events = None, [], []
+            self.undo_count = self.redo_count = 0
+            self.pending_redo = None
+            self.current = None
+            self.draft = False
+            self.fill()
+            self.reindex()
+            self.draw()
+            return True
         try:
             raw = path.read_bytes()
             data, events = parse(raw)
         except (OSError, ValueError, KeyError) as exc:
             messagebox.showerror(tr("无法读取日志"), str(exc))
-            if self.path is None:
+            if self.path is None and not self.dirty():
                 self.draw(preserve=self.draft)
-            return
+            return False
         try:
             self.undo_count, self.redo_count = history_size(path, raw, self.undo_limit)
         except SAVE_ERRORS as exc:
             self.undo_count = self.redo_count = 0
             messagebox.showwarning(tr("无法读取撤回历史"), str(exc))
-        if path == self.path and raw == self.raw:
+        if path == self.path and raw == self.raw and self.buffer is None and not self.dirty():
             if opening:
                 self.open_at_corner()
-            return
+            return True
         if path != self.path:
             self.close_find()
             self.manual_widths.clear(); self.manual_heights.clear()
             self.id_width = 90
         self.pending_redo = None
+        self.drop_buffer()
         self.path, self.raw, self.data, self.events = path, raw, data, events
+        self.current = None
         self.draft = False
+        self.fill()
         self.reindex()
         self.draw()
         if opening and self.winfo_ismapped():
             self.open_at_corner()
+        return True
 
     def remember_statuses(self):
         # Store choices from complete records only, not from every keystroke.
@@ -2043,7 +2388,7 @@ class Viewer(tk.Tk):
                     db.execute("INSERT INTO status_choices VALUES (?,?,?)", (key,name,hue))
                 self.palette[key] = StatusChoice(name,hue)
         try:
-            with history_db() as db:
+            with history_db(self.buffer) as db:
                 populate(db)
         except SAVE_ERRORS as exc:
             populate(None)
@@ -2461,6 +2806,8 @@ class Viewer(tk.Tk):
             a.caption.configure(background="#dfe9ef" if a is self.active_status and a.get().strip() else "")
 
     def set_pending(self, pending):
+        if self.buffer is not None and self.current in self.buffer.dirty:
+            pending = True
         if self.selected:
             self.canvas.itemconfigure(self.selected, outline=UNSAVED if pending else TEAL)
 
@@ -2476,11 +2823,13 @@ class Viewer(tk.Tk):
         self.cancel_timer()
         pending = self.snapshot() != self.clean
         self.set_pending(pending)
-        if pending:
+        if pending and self.options["autosave"]:
             self.save_job = self.after(AUTOSAVE_MS, self.autosave)
 
     def autosave(self):
         self.save_job = None
+        if not self.options["autosave"]:
+            return
         if self.drag or self.row_drag:
             self.save_job = self.after(250, self.autosave)
         else:
@@ -2515,7 +2864,7 @@ class Viewer(tk.Tk):
         return d, position
 
     def leave(self, quiet=False, *, for_settings=False):
-        """Flush pending input before changing selection, opening a log or closing."""
+        """Validate and apply the current editor to the working log."""
         self.cancel_timer()
         if self.snapshot() == self.clean:
             self.set_pending(False)
@@ -2527,6 +2876,8 @@ class Viewer(tk.Tk):
                 self.accept_panel()
             else:
                 self.commit(index, record, keep_editor=True, position=position)
+            if self.options["autosave"] and self.buffer is not None:
+                return self.flush_buffer()
             return True
         except SAVE_ERRORS as exc:
             self.set_pending(True)
@@ -2538,17 +2889,23 @@ class Viewer(tk.Tk):
             return False
 
     def commit(self, index=None, record=None, *, keep_editor=False, position=None, redo=False):
-        path = self.path or LOG_DIR / datetime.now().strftime("submissions-%Y%m%d-%H%M%S-%f.json")
+        if not self.options["autosave"]:
+            self.start_buffer()
+        path = self.working_path()
+        before = self.data
         editing = keep_editor and not self.draft
         same_card = editing and all(
             self.data[index].get(k, "") == record.get(k, "") for k in KEYS)
         self.raw, self.data, self.events, counts, focus = write_record(
             path, self.raw, self.data, self.undo_limit, index, record, redo=redo,
-            allow_multiple=self.options.get("allow_multiple",True))
+            allow_multiple=self.options.get("allow_multiple",True), buffer=self.buffer)
+        if self.buffer is None:
+            self.path = path
+        else:
+            self.buffer.track(before,self.data,focus)
         self.undo_count, self.redo_count = counts
         if index is not None:
             self.pending_redo = None
-        self.path = path
         self.reindex()
         self.draft = False
         if position is not None and focus < len(self.data):

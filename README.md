@@ -2,7 +2,7 @@
 
 **English** · [简体中文图文手册](README.zh-CN.md) · [Download the current version (ZIP)](https://github.com/Enoogo/submission-logger/archive/refs/heads/main.zip)
 
-Track each paper on one row, even when it goes to more than one journal. Each submission has its own dated history, including milestones such as **With Editor** and **Under Review**. Click a card to edit its details, or press **Ctrl + F** to find a title, journal or status. Changes save to a local JSON file.
+Track each paper on one row, even when it goes to more than one journal. Each submission has its own dated history, including milestones such as **With Editor** and **Under Review**. Click a card to edit its details, or press **Ctrl + F** to find a title, journal or status. Press **Ctrl + S** to save all edits to your local JSON file. Autosave is off by default.
 
 ![Monthly timeline showing four manuscripts, with two April events side by side on row 4 and the corresponding status rows below](Picture/01-overview.png)
 
@@ -10,14 +10,14 @@ Read **#1** from left to right. The author submitted the paper on January 6 and 
 
 **Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a pale, almost white tint. The May submission to another journal keeps its original blue.
 
-[Get started](#start-on-windows) · [Search](#find-a-submission) · [Undo and redo](#autosave-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
+[Get started](#start-on-windows) · [Search](#find-a-submission) · [Save, undo and redo](#saving-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Enter hex colors](#enter-hex-colors) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
 
 ## Start on Windows
 
 1. Install Python 3.11 or later with Tcl/Tk. The standard library covers everything except Excel export.
 2. Extract the ZIP into a writable folder. If you already have a submission log, place it beside [submission-logger.pyw](submission-logger.pyw).
 3. Double-click the script. The app opens the **most recently modified** JSON file in that folder. Check the path in the title bar. You can drop a different JSON file onto the window or right-click and choose **Open log**.
-4. If the folder contains no logs, start typing in the empty editor. The first valid edit creates a timestamped `submissions-….json` file beside the script. Opening and closing an untouched window creates no log.
+4. If there is no log, start typing in the empty editor. Press **Ctrl + S** to create a timestamped `submissions-….json` file beside the script. Closing an untouched window or discarding the first edits creates no log.
 
 To switch the interface to Chinese, press **Ctrl + ,**, select **简体中文** under **Language**, and click **Save** in Settings.
 
@@ -45,25 +45,39 @@ Both titles on row **#1** contain `walking`. The counter shows **2 / 2** because
 
 Search ignores case. Pressing **Ctrl + F** again selects your query so you can replace it.
 
-## Autosave, undo and redo
+## Saving, undo and redo
 
-**The background shows the event. The outline shows whether your edits have been saved.** Here the same rejection card keeps its pink background while the author edits the title.
+**Manual saving is the default.** Edit several records, then press **Ctrl + S** once to write all changes. Switching cards, searching, changing views and exporting to Excel leave the JSON file untouched in this mode.
+
+**The background shows the event. The outline shows the save state of the selected submission.** Here the same rejection card keeps its pink background while the author edits the title.
 
 | Red outline · Edits pending | Green outline · No pending edits |
 | --- | --- |
 | ![Red outline around the February rejection during an edit](Picture/14-unsaved-en.png) | ![Green outline around the same rejection after saving](Picture/15-saved-en.png) |
 
-The app saves after about **one second** without typing. Press **Ctrl + S** to save immediately. Switching cards, opening a different log or closing the window also saves pending changes first. Selecting a blank cell leaves the outline green until you type.
+For example, edit the title on #1 and the journal on #2. Both show a red outline when you revisit them. An untouched record still shows green. After **Ctrl + S**, both edited records show green too.
 
-- **Ctrl + Z** in the editor or timeline cancels pending input first. With no pending edits, it reverses the latest saved change in the open log, including a deletion or decision.
+When you close the window, refresh or open another log with unsaved changes, the app asks whether to save.
+
+![Save changes prompt with Yes, No and Cancel. The button language follows Windows.](Picture/29-confirm-en.png)
+
+| Choice | Result |
+| --- | --- |
+| Yes | Save all changes and continue. If the save fails, the window stays open with your input intact. |
+| No | Discard the unsaved edits and keep the previous file contents. |
+| Cancel | Return to the current window with all edits intact. |
+
+**To enable autosave**, press **Ctrl + ,**, open **Table and startup**, check **Autosave** and click **Save**. The app writes any valid pending changes, then saves after about one second without typing and before switching records or closing. Clear the checkbox to switch back to manual saving.
+
+- **Ctrl + Z** in the editor or timeline cancels pending input first. With no pending input, it reverses the latest change in the open log, including a deletion or decision.
 - **Ctrl + Shift + Z** redoes the last change you undid. Press it again to move forward another step. For example, if you accidentally undo a review update, redo brings back its name and date.
 
-Undo and redo of saved changes update the file immediately and survive a restart. Saving a new edit clears the remaining redo steps for that log. Pending input can be restored in the current window and then follows the usual autosave rules. Neither shortcut changes records while you are typing a search query.
+In manual mode, undo and redo change the working copy. Press **Ctrl + S** to keep the result. Saved history survives a restart. Discarding edits leaves that history intact. Saving a new edit clears remaining redo steps for that log. Neither shortcut changes records while you type a search query.
 
 - **Settings → Undo steps** controls how many saved changes to keep per log. The default is **50**. Choose 0–1000 and click **Save**. Lowering the limit trims older steps across logs. Zero disables saved undo and redo history.
 - **Clear all undo history** clears both undo and redo for every log under this Windows user after confirmation. It takes effect immediately, even if you then cancel Settings. Submission files and custom status preferences stay intact.
 
-If the outline stays red, press **Ctrl + S** to see the error. Check the dates, URL, custom field names and file permissions. The app keeps your input in place until you fix the problem or undo the pending edits.
+If the outline stays red after **Ctrl + S**, check the message for invalid dates, URLs, duplicate field names or file permissions. The app keeps your input so you can fix the problem and try again.
 
 <details>
 <summary>View undo limits and language settings</summary>
@@ -99,7 +113,7 @@ You can use this for a resubmission or for parallel submissions where permitted.
 | A second submission to the same journal | Select the existing record and choose **Submitted** in a new status row. Both dates appear in the same history. |
 | A submission to another journal | Click a blank cell on the same manuscript row. Keep the ID and enter the new journal. Each record has its own status history and decision. |
 
-Turning this option off prevents new duplicate **Submitted** entries and new overlapping submissions for the same ID. You can submit again on or after the previous decision date. Existing histories are still readable and editable. If the app blocks a pending edit, you can re-enable the option and click **Save** to retry without losing your input.
+Turning this option off prevents new duplicate **Submitted** entries and new overlapping submissions for the same ID. You can submit again on or after the previous decision date. Existing histories are still readable and editable. If the app blocks a pending edit, you can re-enable the option and click **Save** to retry without losing your input. In manual mode, press **Ctrl + S** afterward to write the log.
 
 ## Add a status
 
@@ -161,7 +175,7 @@ You can rename a custom choice or merge it into another custom or built-in statu
 
 1. Select the misspelled **With Editro** in the list. Type or select **With Editor** under **New name**.
 2. If that name exists, the button changes to **Merge**. Check the number of matching entries and the preview of the target colors.
-3. Click **Merge**, then **Save**. Both entries in this example now use the existing With Editor spelling, text color and background.
+3. Click **Merge**, then **Save**. Both entries in this example now use the existing With Editor spelling, text color and background. In manual mode, press **Ctrl + S** in the main window to update the file.
 
 ![Merging two entries named With Editro into With Editor, with the destination colors previewed](Picture/22-status-manager-en.png)
 
@@ -173,13 +187,21 @@ Select a custom status, then type an unused name. Double-click the row or press 
 
 ![Renaming a custom status to a new name keeps its original colors](Picture/24-rename-en.png)
 
-You can stage several changes before saving. With history enabled, **Ctrl + Z** reverses the entire batch of record changes. **Ctrl + Shift + Z** reapplies it. To correct just one card, edit the status row in the main window.
+You can stage several changes in Settings. Click **Save** to apply them to the window. In manual mode press **Ctrl + S** to write the log. With history enabled, **Ctrl + Z** reverses the entire batch of record changes. **Ctrl + Shift + Z** reapplies it. To correct just one card, edit the status row in the main window.
 
 ### Remove a choice or change its colors
 
 **Remove choice** takes a name off the dropdown while keeping existing records and dates intact. Click **Save** to apply. To bring it back, check **Show removed choices**, select the name and click **Restore choice → Save**.
 
-**Change a color.** Select a name, then choose **Text color** for the status and date or **Card color** for the background. Compare **In progress** and **Decided** in the preview before saving.
+### Enter hex colors
+
+1. In **Manage statuses**, click the **Text color** cell for **Under Review** and enter `#3354aa`. Enter `#eaf0ff` in its **Card color** cell.
+2. Compare the **In progress** and **Decided** previews. Each updates as soon as you enter six hex digits. The `#` is optional and either letter case works.
+3. Click **Save** to keep the colors. An incomplete or invalid code gets a red border and must be corrected before saving. You can also use the color pickers below the table.
+
+![Direct hex entry for the text and card background of Under Review, with a live preview](Picture/28-hex-en.png)
+
+The three fixed colors for Submitted, Accepted and Rejected are read-only. The four review and revision statuses and all custom statuses support direct editing.
 
 ![Revision Requested with custom purple lettering and a pale background in both preview states](Picture/23-status-colors-en.png)
 
@@ -203,6 +225,7 @@ By default, opening a log shows the **bottom right** of the recorded data. The h
 | Mouse wheel | Horizontal, Ctrl for vertical | Vertical, Ctrl for horizontal |
 | Cards in a cell | Side by side | Stacked |
 | Allow multiple submissions | On | Off to restrict duplicate submissions and overlapping review periods |
+| Autosave | Off | On to save after a short typing pause |
 
 The window and view preference remembers the window geometry and time scale. **Open at** controls where the timeline starts each time you open a log. The editor always scrolls vertically.
 
@@ -221,10 +244,10 @@ The last column always shows the period after the latest event, including custom
 | Ctrl + F | Open search or select the current query |
 | Enter / Shift + Enter in search | Go to the next / previous match |
 | Esc | Close search and keep the selected card |
-| Ctrl + Z | Undo pending input or the last saved change |
+| Ctrl + Z | Cancel pending input or undo the previous change |
 | Ctrl + Shift + Z | Redo the last change you undid |
 | Ctrl + N | Start a submission |
-| Ctrl + S | Write pending changes immediately |
+| Ctrl + S | Save all changes to the current log |
 | Ctrl + , | Open settings |
 | Alt + ↑ / Alt + ↓ in Manage statuses | Move the selected dropdown option up or down |
 | Ctrl + click on URL | Open the link |
@@ -242,7 +265,7 @@ Install the optional dependency in the same Python environment as the viewer.
 python -m pip install openpyxl
 ```
 
-Choose a timeline view, right-click, and select **Export to Excel**. The workbook follows the card layout and colors, grouping events under merged date headings or stacking them under one ID. It includes all dated statuses, the trailing blank column, titles in comments and submission links. Review the links and comments before sharing. Custom fields stay in the JSON log.
+Choose a timeline view, right-click, and select **Export to Excel**. The workbook follows the card layout and colors, grouping events under merged date headings or stacking them under one ID. It includes all dated statuses, the trailing blank column, titles in comments and submission links. Review the links and comments before sharing. Custom fields stay in the JSON log. In manual mode the workbook includes valid unsaved changes, and the JSON file is unchanged.
 
 ## JSON format
 
@@ -273,6 +296,6 @@ Built-in keys use English in both interface languages. Custom field names and cu
 ## Files, backups and conflicts
 
 - Keep your JSON log for migration and make periodic copies in a separate folder. This version uses undo history in place of rewriting a full `.json.bak` on every save. Existing backups are left alone.
-- Preferences, including the dropdown order, built-in color choices and multiple submission setting, live in `%APPDATA%\SubmissionViewer\settings.json`. The undo and redo history in `%APPDATA%\SubmissionViewer\undo.sqlite3` can contain earlier record details. It follows the local file path and is independent of the window memory setting.
+- Preferences, including autosave, the dropdown order, built-in color choices and multiple submission setting, live in `%APPDATA%\SubmissionViewer\settings.json`. The undo and redo history in `%APPDATA%\SubmissionViewer\undo.sqlite3` can contain earlier record details. It follows the local file path and is independent of the window memory setting.
 - The same local database remembers custom colors and removed dropdown choices across logs and restarts. Clearing history keeps those choices. Moving just the JSON file to another computer preserves the names and dates. New colors are assigned on that computer.
-- Renaming or moving a log starts a separate history. If another app changes the file, the viewer blocks conflicting writes. Copy your pending text elsewhere, press **Ctrl + Z** to cancel those edits, then **F5** to reload. Old steps that no longer match the file are discarded.
+- Moving a log starts a separate history. If another app changes the file, the viewer blocks conflicting writes. Copy your pending text elsewhere before pressing **F5**. In manual mode, choose **No** to discard the working copy and reload the latest file. Check the new contents before reapplying your edits.

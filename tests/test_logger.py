@@ -22,7 +22,7 @@ def descendants(parent):
         yield from descendants(child)
 
 
-class LoggerTests(unittest.TestCase):
+class ViewerCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -31,7 +31,7 @@ class LoggerTests(unittest.TestCase):
         self.app = self.viewer.__init__.__globals__
         self.app.update(LOG_DIR=self.root, CONFIG=self.root / "app" / "settings.json",
                         AUTOSAVE_MS=75, enable_drop=lambda *args: None)
-        for name in ("showwarning", "showerror"):
+        for name in ("showwarning", "showerror", "askyesnocancel"):
             dialog = patch("tkinter.messagebox." + name, side_effect=AssertionError)
             dialog.start()
             self.addCleanup(dialog.stop)
@@ -134,6 +134,22 @@ class LoggerTests(unittest.TestCase):
     def select_status(self, manager, name):
         manager.tree.selection_set(str(manager.keys.index(name.casefold())))
         self.v.update()
+
+    def set_autosave(self, enabled):
+        win = self.settings()
+        checkbox = next(w for w in descendants(win) if w.winfo_name()=="autosave")
+        if checkbox.instate(["selected"]) != enabled:
+            checkbox.invoke()
+        self.button(win, "Save").invoke()
+        self.v.update()
+
+
+class LoggerTests(ViewerCase):
+    def open(self):
+        # Exercise the original immediate-write behavior with autosave explicitly on.
+        if not self.app["CONFIG"].exists():
+            self.app["save_preferences"](dict(self.app["preferences"](),autosave=True))
+        return super().open()
 
     def set_multiple(self, enabled):
         win = self.settings()
@@ -1562,6 +1578,331 @@ class LoggerTests(unittest.TestCase):
         v = self.open()
         self.assertEqual(v.undo_count,0)
         self.assertEqual(v.data[1]["title"],"no history")
+
+
+class ManualSaveTests(ViewerCase):
+    def test_custom_hex_preference_survives_discard_without_saving_log(self):
+        path = self.status_log()
+        raw = path.read_bytes()
+        v = self.open()
+        v.fields["title"].value.set("Do not save this")
+        win,manager = self.manage()
+        self.select_status(manager,"With Editor")
+        entry = manager.hex_entries["with editor","foreground"]
+        entry.value.set("#0055BB")
+        self.button(win,"Save").invoke()
+        self.assertEqual(v.status_colors("With Editor")[1],"#0055bb")
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertTrue(v.dirty())
+        with patch("tkinter.messagebox.askyesnocancel",return_value=False):
+            self.close()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertEqual(self.open().status_colors("With Editor")[1],"#0055bb")
+
+    def test_export_uses_working_copy_without_touching_log(self):
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            self.skipTest("optional Excel dependency unavailable")
+        path = self.log()
+        raw = path.read_bytes()
+        v = self.open()
+        v.fields["journal"].value.set("Unsaved journal")
+        target = self.root / "review.xlsx"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)):
+            v.export()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        book = load_workbook(target)
+        try:
+            self.assertIn("Unsaved journal",book.active["D3"].value)
+        finally:
+            book.close()
+
+    def test_delete_last_record_then_cancel_exit_and_save(self):
+        path = self.root / "one.json"
+        raw = b'[{"id":"1","date":"2026-01-08"}]'
+        path.write_bytes(raw)
+        v = self.open()
+        v.commit(0,None,position=0)
+        self.assertTrue(v.dirty())
+        self.assertEqual(path.read_bytes(),raw)
+        with patch("tkinter.messagebox.askyesnocancel",return_value=None):
+            v.close_viewer()
+        self.assertTrue(v.save_log())
+        self.assertEqual(json.loads(path.read_bytes()),[])
+        v.undo()
+        self.assertEqual(v.data[0]["id"],"1")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(json.loads(path.read_bytes()),[])
+
+    def test_undo_to_unchanged_legacy_data_avoids_rewrite_or_prompt(self):
+        path = self.log()
+        raw = path.read_bytes()
+        v = self.open()
+        v.fields["title"].value.set("temporary")
+        self.click(self.card(0))
+        v.undo()
+        self.assertFalse(v.dirty())
+        self.assertTrue(v.save_log())
+        self.assertEqual(path.read_bytes(),raw)
+        self.close()
+
+    def test_multiple_edits_are_red_until_one_ctrl_s(self):
+        path = self.log()
+        raw = path.read_bytes()
+        modified = path.stat().st_mtime_ns
+        v = self.open()
+        self.assertFalse(v.options["autosave"])
+        win = self.settings()
+        checkbox = next(w for w in descendants(win) if w.winfo_name()=="autosave")
+        self.assertFalse(checkbox.instate(["selected"]))
+        self.button(win,"Cancel").invoke()
+        v.fields["title"].insert(0,"Second")
+        self.wait()
+        self.assertIsNone(v.save_job)
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.click(self.card(0))
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        v.fields["title"].insert(0,"First")
+        self.add_status("Under Review","2026-02-05")
+        self.click(self.card(1))
+        self.assertEqual(v.fields["title"].get(),"Second")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.click(self.card(0))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        v.redraw_position()
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertEqual(path.stat().st_mtime_ns,modified)
+        with self.app["history_db"]() as db:
+            self.assertEqual(self.app["history_count"](db,self.app["log_key"](path)),(0,0))
+        v.fields["title"].focus_force()
+        v.update()
+        with patch("os.replace", wraps=os.replace) as replace:
+            v.fields["title"].event_generate("<Control-s>")
+            v.update()
+            self.assertEqual(replace.call_count,1)
+        self.assertEqual([d["title"] for d in json.loads(path.read_bytes())],["First","Second"])
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.click(self.card(1))
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.assertFalse(v.dirty())
+        self.close()
+        self.assertEqual(self.open().undo_count,2)
+
+    def test_close_cancel_discard_or_save_including_invalid_input(self):
+        path = self.log()
+        raw = path.read_bytes()
+        v = self.open()
+        v.fields["title"].insert(0,"Edited")
+        self.click(self.card(0))
+        v.fields["url"].value.set("https:")
+        with patch("tkinter.messagebox.askyesnocancel",return_value=None) as ask:
+            v.close_viewer()
+            ask.assert_called_once()
+        self.assertEqual(v.fields["url"].get(),"https:")
+        with patch("tkinter.messagebox.askyesnocancel",return_value=True), patch("tkinter.messagebox.showerror") as error:
+            v.close_viewer()
+            error.assert_called_once()
+        self.assertEqual(path.read_bytes(),raw)
+        with patch("tkinter.messagebox.askyesnocancel",return_value=False):
+            self.close()
+        self.assertEqual(path.read_bytes(),raw)
+        v = self.open()
+        self.assertEqual(v.undo_count,0)
+        v.fields["title"].value.set("Kept")
+        with patch("tkinter.messagebox.askyesnocancel",return_value=True):
+            self.close()
+        self.assertEqual(json.loads(path.read_bytes())[1]["title"],"Kept")
+
+    def test_new_log_only_created_on_save(self):
+        v = self.open()
+        v.fields["journal"].insert(0,"New")
+        v.new_record()
+        v.fields["journal"].insert(0,"Another")
+        self.wait()
+        self.assertIsNone(v.path)
+        self.assertFalse(list(self.root.glob("*.json")))
+        self.assertTrue(v.save_log())
+        self.assertTrue(v.path.exists())
+        self.assertEqual(len(json.loads(v.path.read_bytes())),2)
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.close()
+
+    def test_manual_undo_redo_delete_reindex_and_discard(self):
+        path = self.log()
+        v = self.open()
+        v.fields["title"].value.set("Before")
+        self.assertTrue(v.save_log())
+        raw = path.read_bytes()
+        v.undo()
+        self.assertEqual(v.data[1]["title"],"")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        v.redo()
+        self.assertFalse(v.dirty())
+        v.fields["title"].value.set("After")
+        self.click(self.card(0))
+        v.commit(0,None)
+        self.assertEqual(v.current,0)
+        self.assertEqual(v.fields["title"].get(),"After")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        v.undo()
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.click(self.card(1))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(path.read_bytes(),raw)
+        with patch("tkinter.messagebox.askyesnocancel",return_value=False):
+            self.close()
+        v = self.open()
+        self.assertEqual((v.undo_count,v.redo_count),(1,0))
+        v.undo()
+        self.assertTrue(v.save_log())
+        self.close()
+        v = self.open()
+        self.assertEqual((v.undo_count,v.redo_count),(0,1))
+        v.redo()
+        self.assertTrue(v.save_log())
+        self.assertEqual(path.read_bytes(),raw)
+
+    def test_failed_manual_save_never_clears_edits(self):
+        path = self.log()
+        raw = path.read_bytes()
+        v = self.open()
+        v.fields["title"].value.set("Not yet saved")
+        with patch("os.replace",side_effect=PermissionError), patch("tkinter.messagebox.showerror") as alert:
+            self.assertFalse(v.save_log())
+            alert.assert_called_once()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertTrue(v.dirty())
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertTrue(v.save_log())
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        v.fields["title"].value.set("Conflict")
+        path.write_text("[]","utf8")
+        with patch("tkinter.messagebox.showerror") as alert:
+            self.assertFalse(v.save_log())
+            alert.assert_called_once()
+        self.assertEqual(path.read_bytes(),b"[]")
+        self.assertEqual(v.fields["title"].get(),"Conflict")
+        self.assertTrue(v.dirty())
+
+    def test_search_settings_refresh_and_switch_protect_manual_input(self):
+        other = self.log("old.json")
+        os.utime(other,(1000,1000))
+        path = self.log()
+        raw = path.read_bytes()
+        v = self.open()
+        v.fields["title"].value.set("First edit")
+        v.open_find()
+        v.query.set("Alpha")
+        v.close_find()
+        self.assertEqual(v.current,0)
+        self.set_choices(cards=1)
+        self.assertEqual(path.read_bytes(),raw)
+        with patch("tkinter.messagebox.askyesnocancel",return_value=None):
+            v.refresh()
+            v.load(other)
+        self.assertEqual(v.path,path)
+        self.assertTrue(v.dirty())
+        with patch("tkinter.messagebox.askyesnocancel",return_value=False):
+            v.refresh()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertFalse(v.dirty())
+        v.fields["title"].value.set("Save before switching")
+        with patch("tkinter.messagebox.askyesnocancel",return_value=True):
+            v.load(other)
+        self.assertEqual(v.path,other)
+        self.assertEqual(json.loads(path.read_bytes())[1]["title"],"Save before switching")
+        self.assertFalse(v.dirty())
+
+    def test_manual_rename_only_persists_on_ctrl_s(self):
+        path = self.status_log()
+        raw = path.read_bytes()
+        v = self.open()
+        win,manager = self.manage()
+        self.select_status(manager,"With Editro")
+        manager.name_box.set("With Editor")
+        self.button(win,"Save").invoke()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertTrue(v.dirty())
+        self.assertNotIn("with editro",v.palette)
+        self.click(self.card(0))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertTrue(v.save_log())
+        self.assertEqual(v.data[1]["status"][1]["name"],"With Editor")
+        self.assertNotEqual(path.read_bytes(),raw)
+        self.close()
+        v = self.open()
+        v.undo()
+        self.assertIn("with editro",v.palette)
+        self.assertTrue(v.dirty())
+        with patch("tkinter.messagebox.askyesnocancel",return_value=False):
+            self.close()
+        self.assertNotIn("with editro",self.open().palette)
+
+    def test_autosave_setting_defaults_off_persists_and_flushes(self):
+        path = self.log()
+        v = self.open()
+        v.fields["journal"].value.set("Manual")
+        self.wait()
+        self.assertEqual(json.loads(path.read_bytes())[1]["journal"],"Beta")
+        self.set_autosave(True)
+        self.assertEqual(json.loads(path.read_bytes())[1]["journal"],"Manual")
+        self.close()
+        v = self.open()
+        self.assertTrue(v.options["autosave"])
+        v.fields["journal"].value.set("Automatic")
+        self.wait()
+        self.assertEqual(json.loads(path.read_bytes())[1]["journal"],"Automatic")
+        self.set_autosave(False)
+        v.fields["journal"].value.set("Manual again")
+        self.wait()
+        self.assertEqual(json.loads(path.read_bytes())[1]["journal"],"Automatic")
+        self.assertTrue(v.save_log())
+
+    def test_click_edit_hex_columns_invalid_codes_scroll_and_persistence(self):
+        self.log()
+        v = self.open()
+        win,manager = self.manage()
+        for key in ("submitted","accepted","rejected"):
+            self.assertEqual(str(manager.hex_entries[key,"foreground"]["state"]),"readonly")
+        fg = manager.hex_entries["under review","foreground"]
+        bg = manager.hex_entries["under review","background"]
+        self.assertTrue(fg.winfo_ismapped())
+        fg.event_generate("<Button-1>", x=8, y=5)
+        v.update()
+        self.assertTrue(fg.selection_present())
+        self.assertEqual(manager.selected_key(),"under review")
+        fg.delete(0,"end")
+        fg.insert(0,"3354AA")
+        bg.delete(0,"end")
+        bg.insert(0,"#f0F6ff")
+        self.assertEqual(manager.samples[0]["fg"],"#3354aa")
+        self.assertEqual(manager.samples[0]["bg"],"#f0f6ff")
+        fg.value.set("#12z")
+        with patch("tkinter.messagebox.showerror") as alert:
+            self.button(win,"Save").invoke()
+            alert.assert_called_once()
+        self.assertTrue(win.winfo_exists())
+        self.assertNotEqual(v.status_colors("Under Review")[1],"#3354aa")
+        fg.value.set("#3354aa")
+        self.button(win,"Save").invoke()
+        self.assertEqual(v.status_colors("Under Review"),("#f0f6ff","#3354aa"))
+        self.close()
+        v = self.open()
+        self.assertEqual(v.status_colors("外审中"),("#f0f6ff","#3354aa"))
+        for i in range(8):
+            self.add_status("Stage "+str(i),"2026-03-04")
+        self.assertTrue(v.save_log())
+        win,manager = self.manage()
+        manager.tree.yview_moveto(1)
+        v.update()
+        last = manager.hex_entries["stage 7","foreground"]
+        self.assertTrue(last.winfo_ismapped())
+        last.value.set("#154e32")
+        self.button(win,"Save").invoke()
+        self.assertEqual(v.status_colors("Stage 7")[1],"#154e32")
 
 
 if __name__ == "__main__":
