@@ -1,6 +1,7 @@
 """Regression tests use temporary logs and preferences, never the user's files."""
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 import runpy
 import tempfile
@@ -92,6 +93,202 @@ class LoggerTests(unittest.TestCase):
         self.button(win, "Save").invoke()
         self.v.update()
 
+    def test_trailing_period_with_gaps_and_calendar_boundaries(self):
+        timeline = self.app["timeline"]
+        dates = [(datetime(2024, 2, 28),), (datetime(2024, 12, 31),)]
+        for show_empty in (False, True):
+            for mode, expected in enumerate(("2025", "2025.01", "2025.01.01")):
+                labels = timeline(dates, mode, show_empty)
+                self.assertEqual(labels[-1], expected)
+                self.assertEqual(labels.count(expected), 1)
+                self.assertEqual(len(timeline([], mode, show_empty)), 2)
+            self.assertEqual(timeline(dates[:1], 2, show_empty)[-1], "2024.02.29")
+        self.assertEqual(timeline(dates, 1, False), ["2024.02", "2024.12", "2025.01"])
+        self.assertEqual(len(timeline(dates, 1)), 12)
+
+    def test_trailing_cell_is_clickable_in_all_views(self):
+        self.log()
+        v = self.open()
+        for mode, label in enumerate(("2027", "2026.04", "2026.03.04")):
+            for gaps in (True, False):
+                v.mode.set(mode)
+                v.empty.set(gaps)
+                v.compact.set(True)
+                v.draw(focus=0)
+                v.canvas.xview_moveto(1)
+                v.update()
+                self.assertEqual(v.months[-1], label)
+                self.assertEqual(v.widths[-1], 180)
+                self.assertTrue(all((ident, label) not in v.cells for ident in v.ids))
+                rect = next(r for r,cell in v.empty_cells.items() if cell == ["1", label])
+                self.click(rect)
+                self.assertTrue(v.draft)
+                self.assertEqual(v.fields["id"].get(), "1")
+                self.assertEqual(v.undo_count, 0)
+
+    def test_inline_progress_sort_save_and_search(self):
+        path = self.log()
+        v = self.open()
+        name, date = v.progress[0]
+        name.insert(0, "With Editor")
+        self.assertEqual(len(v.progress), 2)
+        self.assertEqual(self.outline(), self.app["UNSAVED"])
+        name.focus_force()
+        v.update()
+        name.event_generate("<Return>")
+        self.assertIs(v.focus_get(), date)
+        date.insert(0, "2026.5.7")
+        date.event_generate("<Return>")
+        self.assertIs(v.focus_get(), v.progress[-1][0])
+        self.wait()
+        self.assertEqual(self.outline(), self.app["TEAL"])
+        self.assertEqual((v.kind,v.position), ("With Editor",1))
+        self.assertEqual(v.months[-1], "2026.06")
+        earlier, when = v.progress[-1]
+        earlier.insert(0, "等待初审")
+        when.insert(0, "2026-04-02")
+        v.pairs[-1][0].insert(0,"备注")
+        v.pairs[0][1].insert(0,"测试")
+        self.assertTrue(v.leave())
+        self.assertEqual((v.kind,v.position), ("等待初审",1))
+        v.fields["acceptance_date"].value.set("2026-06-01")
+        self.assertTrue(v.leave())
+        expected = [{"name":"submitted", "date":"2026-03-03"},
+                    {"name":"等待初审", "date":"2026-04-02"},
+                    {"name":"With Editor", "date":"2026-05-07"},
+                    {"name":"accepted", "date":"2026-06-01"}]
+        saved = json.loads(path.read_bytes())[1]
+        self.assertEqual(saved["status"], expected)
+        self.assertEqual(saved["备注"], "测试")
+        self.assertFalse(set(saved) & set(self.app["LEGACY_DATES"]))
+        self.assertEqual(len(v.data), 2)
+        self.close()
+        v = self.open()
+        self.assertEqual(v.data[1], saved)
+        self.assertEqual(len(v.progress),3)
+        self.assertEqual(v.progress[0][0].get(), "等待初审")
+        self.assertEqual(v.custom_keys, ["备注"])
+        v.open_find()
+        v.query.set("WITH ed")
+        self.assertEqual((v.current,v.kind,v.position), (1,"With Editor",2))
+        self.assertIs(v.active_status, v.progress[1][0])
+        v.query.set("2026-04-02")
+        self.assertEqual(v.kind, "等待初审")
+
+    def test_repeated_progress_delete_one_undo_and_restore_selection(self):
+        path = self.log()
+        v = self.open()
+        for day in ("2026-03-05", "2026-03-18"):
+            name, date = v.progress[-1]
+            name.insert(0, "With Editor")
+            date.insert(0, day)
+            self.assertTrue(v.leave())
+        self.assertEqual(v.position, 2)
+        self.close()
+        v = self.open()
+        self.assertEqual((v.kind, v.position), ("With Editor", 2))
+        self.assertIs(v.active_status, v.progress[1][0])
+        v.progress[1][1].value.set("2026-03-04")
+        self.assertTrue(v.leave())
+        self.assertEqual(v.position, 1)
+        v.redraw_position()
+        self.assertEqual(v.position, 1)
+        later = next(rect for e, rect in v.targets.values() if e.index==1 and e.position==2)
+        self.click(later)
+        self.assertEqual(v.position, 2)
+        v.canvas.focus_force()
+        v.update()
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            v.delete_card(None)
+        remaining = json.loads(path.read_bytes())[1]["status"]
+        self.assertEqual([s["date"] for s in remaining], ["2026-03-03", "2026-03-04"])
+        v.undo()
+        self.assertEqual(len(v.data[1]["status"]), 3)
+        self.button(v.progress[0][0].master, "Remove").invoke()
+        self.assertTrue(v.leave())
+        self.assertEqual(v.data[1]["status"][-1]["date"], "2026-03-05")
+        self.assertEqual(len(v.data[1]["status"]), 2)
+
+    def test_parallel_submissions_keep_separate_statuses(self):
+        path = self.log()
+        v = self.open()
+        self.click(next(r for r,cell in v.empty_cells.items() if cell==["2","2026.04"]))
+        v.fields["journal"].value.set("Gamma")
+        v.fields["date"].value.set("2026-03-03")
+        v.progress[0][0].value.set("Under Review")
+        v.progress[0][1].value.set("2026-04-10")
+        self.assertTrue(v.leave())
+        self.assertEqual(v.months[-1],"2026.05")
+        self.assertEqual(len(v.cells[("2","2026.03")]), 2)
+        self.assertEqual(v.ids, ["1", "2"])
+        with patch("tkinter.simpledialog.askstring",return_value="2026-04-20"):
+            v.controls[0].invoke()
+        saved = json.loads(path.read_bytes())
+        self.assertEqual(saved[1]["journal"], "Beta")
+        self.assertEqual(saved[1]["status"], [{"name":"submitted","date":"2026-03-03"}])
+        self.assertEqual(saved[2]["journal"], "Gamma")
+        self.assertEqual([s["name"] for s in saved[2]["status"]], ["submitted","Under Review","rejected"])
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            v.controls[0].invoke()
+        self.assertEqual([s["name"] for s in v.data[2]["status"]], ["submitted","Under Review"])
+        self.assertEqual(v.data[1],saved[1])
+
+    def test_incomplete_progress_never_writes_or_switches(self):
+        path = self.log()
+        raw = path.read_bytes()
+        v = self.open()
+        for name, date in (("With Editor",""), ("","2026-03-10"), ("With Editor","2026-02-30"),
+                           ("With Editor","2026-01-02"), ("accepted","2026-03-09")):
+            a,b = v.progress[0]
+            a.value.set(name)
+            b.value.set(date)
+            self.assertFalse(v.leave(quiet=True))
+            self.assertEqual(path.read_bytes(),raw)
+            self.assertEqual(self.outline(), self.app["UNSAVED"])
+            v.undo()
+            self.assertEqual(len(v.progress), 1)
+            self.assertEqual(v.undo_count, 0)
+        v.progress[0][0].insert(0,"With Editor")
+        v.open_find()
+        v.query.set("Alpha")
+        self.assertEqual(v.current, 1)
+        self.assertEqual(path.read_bytes(),raw)
+
+    def test_status_format_validation_and_stable_same_day_order(self):
+        parse = self.app["parse"]
+        def read(history):
+            return parse(json.dumps([{"id":"4","status":history}]).encode())[0][0]
+        submitted = {"name":"submitted","date":"2026-05-05"}
+        accepted = {"name":"accepted","date":"2026-05-05"}
+        custom = {"name":"修改后再审","date":"2026-05-05"}
+        self.assertEqual(read([accepted,custom,submitted])["status"], [submitted,custom,accepted])
+        for invalid in ([], [custom], [submitted,submitted], [submitted,{"name":3,"date":"2026-05-05"}],
+                        [submitted, {"name":"missing date"}], [submitted, accepted, accepted],
+                        [submitted, {"name":"With Editor","date":"2026-04-04"}]):
+            with self.assertRaises(ValueError):
+                read(invalid)
+
+    def test_excel_contains_progress_and_trailing_column(self):
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            self.skipTest("optional Excel dependency unavailable")
+        self.log()
+        v = self.open()
+        v.progress[0][0].insert(0,"With Editor")
+        v.progress[0][1].insert(0,"2026-04-05")
+        self.assertTrue(v.leave())
+        output = self.root / "log.xlsx"
+        v.write_excel(output)
+        wb = load_workbook(output)
+        try:
+            ws = wb.active
+            self.assertEqual(ws["E3"].value,"04.05  With Editor\nBeta")
+            self.assertEqual(ws["F1"].value,"2026.05")
+            self.assertIsNone(ws["F3"].value)
+        finally:
+            wb.close()
+
     def test_untouched_window_and_debounce(self):
         v = self.open()
         self.close()
@@ -159,7 +356,7 @@ class LoggerTests(unittest.TestCase):
         v = self.open()
         with patch("tkinter.simpledialog.askstring",return_value="2026-04-04"):
             v.controls[1].invoke()
-        self.assertEqual(v.data[1]["acceptance_date"],"2026-04-04")
+        self.assertEqual(v.data[1]["status"][-1], {"name":"accepted","date":"2026-04-04"})
         self.click(self.card(1))
         with patch("tkinter.messagebox.askyesno",return_value=True):
             v.canvas.focus_force()
@@ -169,9 +366,9 @@ class LoggerTests(unittest.TestCase):
         self.close()
         v = self.open()
         v.undo()
-        self.assertEqual(v.data[1]["acceptance_date"],"2026-04-04")
+        self.assertEqual(v.data[1]["status"][-1], {"name":"accepted","date":"2026-04-04"})
         v.undo()
-        self.assertNotIn("acceptance_date",v.data[1])
+        self.assertEqual(v.data[1]["status"], [{"name":"submitted","date":"2026-03-03"}])
 
     def test_legacy_dates_normalized_on_save_and_undo(self):
         log = self.root / "old.json"
@@ -187,26 +384,27 @@ class LoggerTests(unittest.TestCase):
         self.assertTrue(v.leave())
         saved = json.loads(log.read_bytes())
         self.assertEqual(saved[0]["备注"], "保留")
-        self.assertEqual(saved[0]["rejection_date"], "2026-02-01")
-        self.assertEqual(saved[1]["acceptance_date"], "2026-04-01")
-        self.assertFalse(any(k in row for k in ("拒稿日期","录用日期") for row in saved))
+        self.assertEqual(saved[0]["status"], [{"name":"submitted", "date":"2026-01-01"},
+                                             {"name":"rejected", "date":"2026-02-01"}])
+        self.assertEqual(saved[1]["status"][-1], {"name":"accepted", "date":"2026-04-01"})
+        self.assertFalse(any(k in row for k in self.app["LEGACY_DATES"] for row in saved))
         # Simulate an undo entry written by the previous version.
         with self.app["history_db"]() as db:
             db.execute("UPDATE undo SET previous=?", (json.dumps(old[1]),))
         v.undo()
         restored = json.loads(log.read_bytes())[1]
         self.assertNotIn("录用日期", restored)
-        self.assertEqual(restored["acceptance_date"], "2026-04-01")
+        self.assertEqual(restored["status"], saved[1]["status"])
         decision = next(box for r,box in v.targets.values() if r[1] == "拒稿")
         self.click(decision)
         v.canvas.focus_force()
         v.update()
         with patch("tkinter.messagebox.askyesno",return_value=True):
             v.delete_card(None)
-        self.assertNotIn("rejection_date", v.data[0])
+        self.assertEqual(v.data[0]["status"], saved[0]["status"][:1])
         self.assertEqual(len(v.data), 2)
         v.undo()
-        self.assertEqual(v.data[0]["rejection_date"], "2026-02-01")
+        self.assertEqual(v.data[0]["status"], saved[0]["status"])
 
     def test_conflicting_and_reserved_dates(self):
         old = {"id":"1", "date":"2026-01-02", "拒稿日期":"2026-01-03"}
@@ -217,7 +415,7 @@ class LoggerTests(unittest.TestCase):
         equal = dict(old, rejection_date=old["拒稿日期"])
         self.assertNotIn("拒稿日期", parse(json.dumps([equal]).encode())[0][0])
         v = self.open()
-        for key in ("拒稿日期", "录用日期", "rejection_date", "acceptance_date"):
+        for key in ("拒稿日期", "录用日期", "rejection_date", "acceptance_date", "status"):
             v.pairs[0][0].value.set(key)
             self.assertFalse(v.leave(quiet=True))
         self.assertIsNone(v.path)
