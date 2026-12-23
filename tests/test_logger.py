@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "submission-logger.pyw"
+DEFAULT_EN = ("Submitted","Under Review","Revision","Major Revision","Minor Revision","Accepted","Rejected")
+DEFAULT_ZH = ("已提交","外审中","返修中","大修","小修","已录用","已拒稿")
 
 
 def descendants(parent):
@@ -113,6 +115,208 @@ class LoggerTests(unittest.TestCase):
         self.v.update()
         return win, tab
 
+    def status_log(self):
+        path = self.root / "rename.json"
+        path.write_text(json.dumps([
+            {"id":"1", "date":"2026-02-01", "journal":"Alpha", "title":"With Editro",
+             "备注":"With Editro", "status":[
+                 {"name":"With Editro","date":"2026-02-03"},
+                 {"name":"With Editor","date":"2026-02-03"},
+                 {"name":"With Editro","date":"2026-02-16"}]},
+            {"id":"2", "date":"2026-03-03", "journal":"Beta",
+             "status":[{"name":"WITH EDITRO","date":"2026-03-06"}]},
+            {"id":"2", "date":"2026-04-03", "journal":"Gamma",
+             "status":[{"name":"With Editor","date":"2026-04-08"}]},
+        ]), "utf8")
+        return path
+
+    def select_status(self, manager, name):
+        manager.tree.selection_set(str(manager.keys.index(name.casefold())))
+        self.v.update()
+
+    def test_status_rename_all_records_preserves_dates_colors_and_other_logs(self):
+        other = self.status_log().rename(self.root/"other.json")
+        original = other.read_bytes()
+        os.utime(other,(1000,1000))
+        path = self.status_log()
+        v = self.open()
+        v.open_find()
+        v.query.set("2026-03-06")
+        self.assertEqual(v.current,1)
+        v.close_find()
+        win,manager = self.manage()
+        self.select_status(manager,"With Editro")
+        with patch("tkinter.colorchooser.askcolor",return_value=(None,"#654321")):
+            manager.pick("foreground")
+        manager.new_name.set("  Editor Assigned  ")
+        manager.rename_button.invoke()
+        self.assertIn("editor assigned",manager.keys)
+        self.assertNotIn("with editro",manager.keys)
+        self.assertEqual(path.read_bytes(),original)
+        self.button(win,"Save").invoke()
+        saved = json.loads(path.read_bytes())
+        self.assertEqual([s["name"] for s in saved[0]["status"]],
+                         ["submitted","Editor Assigned","With Editor","Editor Assigned"])
+        self.assertEqual(saved[1]["status"][1],{"name":"Editor Assigned","date":"2026-03-06"})
+        self.assertEqual(saved[0]["title"],"With Editro")
+        self.assertEqual(saved[0]["备注"],"With Editro")
+        self.assertEqual(saved[2]["status"][1]["name"],"With Editor")
+        self.assertEqual(v.current,1)
+        self.assertEqual(v.progress[1][0].get(),"Editor Assigned")
+        self.assertEqual(v.kind,"Editor Assigned")
+        self.assertEqual(v.undo_count,1)
+        self.assertEqual(v.status_colors("Editor Assigned")[1],"#654321")
+        self.assertEqual(other.read_bytes(),original)
+        self.close()
+        v = self.open()
+        self.assertNotIn("With Editro",v.status_choices())
+        self.assertEqual(v.status_colors("Editor Assigned")[1],"#654321")
+        v.undo()
+        self.assertEqual(v.data[1]["status"][1]["name"],"WITH EDITRO")
+        self.assertIn("with editro",v.palette)
+        self.assertNotIn("editor assigned",v.palette)
+        v.redo()
+        self.assertEqual(v.data,saved)
+        self.assertEqual(v.status_colors("Editor Assigned")[1],"#654321")
+        self.assertNotIn("with editro",v.palette)
+        self.assertEqual(other.read_bytes(),original)
+
+    def test_status_merge_uses_existing_color_and_collapses_only_same_day(self):
+        path = self.status_log()
+        v = self.open()
+        original = v.data
+        win,manager = self.manage()
+        self.select_status(manager,"With Editor")
+        with patch("tkinter.colorchooser.askcolor",side_effect=[(None,"#285B80"),(None,"#D5EAFB")]):
+            manager.pick("foreground")
+            manager.pick("background")
+        self.v.update()
+        self.select_status(manager,"With Editro")
+        manager.name_box.set("with editor")
+        self.assertEqual(manager.rename_button["text"],"Merge")
+        manager.rename_button.invoke()
+        self.button(win,"Save").invoke()
+        self.assertEqual(v.status_choices(),[*DEFAULT_EN,"With Editor"])
+        self.assertEqual(v.status_colors("With Editor"),("#d5eafb","#285b80"))
+        self.assertEqual(v.data[0]["status"][1:],[
+            {"name":"With Editor","date":"2026-02-03"},
+            {"name":"With Editor","date":"2026-02-16"}])
+        self.assertEqual(v.data[1]["status"][1]["name"],"With Editor")
+        saved = json.loads(path.read_bytes())
+        for e,rect in v.targets.values():
+            if e.kind=="With Editor":
+                self.assertEqual(v.canvas.itemcget(rect,"fill"),"#d5eafb")
+        v.undo()
+        self.assertEqual(v.data,original)
+        self.assertIn("with editro",v.palette)
+        v.redo()
+        self.assertEqual(v.data,saved)
+        self.assertNotIn("with editro",v.palette)
+        self.assertEqual(v.status_colors("With Editor"),("#d5eafb","#285b80"))
+
+    def test_seven_choices_language_aliases_and_builtin_merge(self):
+        self.status_log()
+        v = self.open()
+        self.assertEqual(tuple(v.status_choices()[:7]), DEFAULT_EN)
+        self.set_choices(language=1)
+        self.assertEqual(tuple(v.status_choices()[:7]), DEFAULT_ZH)
+        win,manager=self.manage()
+        self.select_status(manager,"With Editro")
+        self.assertEqual(tuple(manager.name_box["values"][:7]), DEFAULT_ZH)
+        manager.name_box.set("外审中")
+        self.assertEqual(manager.rename_button["text"],"合并")
+        self.button(win,"保存").invoke()
+        self.assertEqual(v.data[0]["status"][1]["name"],"Under Review")
+        self.assertEqual(v.status_choices().count("外审中"),1)
+        self.assertNotIn("with editro",v.palette)
+        self.assertNotIn("under review",v.palette)
+        self.assertEqual(v.status_colors("外审中"),v.status_colors("Under Review"))
+        v.open_find()
+        for text in ("Under Review","外审中"):
+            v.query.set(text)
+            self.assertEqual(v.find_count["text"],"1 / 2")
+            self.assertEqual(v.progress[1][0].get(),"外审中")
+        v.close_find()
+        for en,zh in zip(DEFAULT_EN,DEFAULT_ZH):
+            self.assertEqual(self.app["status_kind"](en),self.app["status_kind"](zh))
+            self.assertEqual(v.status_colors(en),v.status_colors(zh))
+        self.assertEqual(len({v.status_colors(name) for name in DEFAULT_EN}),7)
+
+    def test_legacy_defaults_are_unique_and_keep_existing_colors(self):
+        with self.app["history_db"]() as db:
+            db.execute("INSERT INTO status_choices VALUES ('under review','Under Review',134)")
+            db.execute("INSERT INTO status_preferences VALUES ('under review','#dbf5eb','#156445',0)")
+        path = self.root/"log.json"
+        path.write_text(json.dumps([{"id":"1","status":[
+            {"name":"投稿","date":"2026-01-01"},{"name":"Under Review","date":"2026-01-02"},
+            {"name":"大修","date":"2026-01-04"},{"name":"返修中","date":"2026-01-06"},
+            {"name":"Minor Revision","date":"2026-01-10"},{"name":"已录用","date":"2026-01-14"}]}]),"utf8")
+        raw=path.read_bytes()
+        v = self.open()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertEqual(v.status_choices(),list(DEFAULT_EN))
+        self.assertEqual(v.status_colors("外审中"),("#dbf5eb","#156445"))
+        self.assertEqual([n.get() for n,d in v.progress], [
+            "Submitted","Under Review","Major Revision","Revision","Minor Revision","Accepted",""])
+        self.assertFalse(v.palette)
+        self.assertEqual(v.completed,{0})
+        self.set_choices(language=1)
+        self.assertEqual([n.get() for n,d in v.progress], ["已提交","外审中","大修","返修中","小修","已录用",""])
+        self.assertEqual(path.read_bytes(),raw)
+
+    def test_status_rename_chain_case_change_cancel_and_conflict(self):
+        path = self.status_log()
+        raw = path.read_bytes()
+        v = self.open()
+        win,manager = self.manage()
+        self.select_status(manager,"With Editro")
+        manager.name_box.set("   ")
+        self.assertTrue(manager.rename_button.instate(["disabled"]))
+        manager.name_box.set("Editor")
+        manager.rename_button.invoke()
+        v.update()
+        manager.name_box.set("EDITOR")
+        manager.rename_button.invoke()
+        self.button(win,"Cancel").invoke()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertNotIn("editor", v.palette)
+        win,manager = self.manage()
+        self.select_status(manager,"With Editro")
+        manager.name_box.set("Editor")
+        manager.rename_button.invoke()
+        v.update()
+        manager.name_box.set("EDITOR")
+        manager.rename_button.invoke()
+        self.button(win,"Save").invoke()
+        self.assertEqual(v.data[1]["status"][1]["name"],"EDITOR")
+        self.assertEqual(v.status_choices().count("EDITOR"),1)
+        win,manager = self.manage()
+        self.select_status(manager,"EDITOR")
+        manager.name_box.set("Assigned")
+        path.write_text("[]","utf8")
+        with patch("tkinter.messagebox.showerror") as alert:
+            self.button(win,"Save").invoke()
+            alert.assert_called_once()
+        self.assertEqual(path.read_bytes(),b"[]")
+        self.assertIn("editor",v.palette)
+        self.button(win,"Cancel").invoke()
+
+    def test_status_merge_invalid_decision_rolls_back_entire_batch(self):
+        path=self.status_log()
+        raw=path.read_bytes()
+        v=self.open()
+        win,manager=self.manage()
+        self.select_status(manager,"With Editro")
+        manager.name_box.set("Accepted")
+        with patch("tkinter.messagebox.showerror") as alert:
+            self.button(win,"Save").invoke()
+            alert.assert_called_once()
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertEqual(v.undo_count,0)
+        self.button(win,"Cancel").invoke()
+        self.close()
+        self.assertIn("with editro",self.open().palette)
+
     def test_custom_status_settings_delete_restore_and_preserve_records(self):
         path = self.log()
         v = self.open()
@@ -132,7 +336,7 @@ class LoggerTests(unittest.TestCase):
         win, manager = self.manage()
         manager.remove.invoke()
         self.button(win, "Save").invoke()
-        self.assertEqual(v.status_choices(), ["Submitted","Rejected","Accepted"])
+        self.assertEqual(v.status_choices(), list(DEFAULT_EN))
         self.assertNotIn("With Editro",v.progress[-1][0]["values"])
         self.assertEqual(v.progress[1][0].get(),"With Editro")
         self.assertEqual(v.undo_count, count)
@@ -208,7 +412,7 @@ class LoggerTests(unittest.TestCase):
     def test_settings_write_failure_does_not_apply_removal(self):
         self.log()
         v = self.open()
-        self.add_status("Under Review","2026-04-03")
+        self.add_status("Editorial Check","2026-04-03")
         self.assertTrue(v.leave())
         win, manager = self.manage()
         manager.remove.invoke()
@@ -216,9 +420,9 @@ class LoggerTests(unittest.TestCase):
             self.button(win, "Save").invoke()
             alert.assert_called_once()
         self.button(win, "Cancel").invoke()
-        self.assertIn("Under Review", v.status_choices())
+        self.assertIn("Editorial Check", v.status_choices())
         self.close()
-        self.assertIn("Under Review",self.open().status_choices())
+        self.assertIn("Editorial Check",self.open().status_choices())
 
     def test_saved_redo_shortcut_reopen_and_new_branch(self):
         path = self.log()
@@ -387,7 +591,7 @@ class LoggerTests(unittest.TestCase):
         name, date = v.progress[0]
         self.assertIsInstance(name,ttk.Combobox)
         self.assertFalse(name.instate(["readonly"]))
-        self.assertEqual(name["values"],("Submitted","Rejected","Accepted"))
+        self.assertEqual(name["values"],DEFAULT_EN)
         name.current(0)
         self.assertEqual(date.get(),today)
         date.value.set("2023-01-01")
@@ -462,7 +666,7 @@ class LoggerTests(unittest.TestCase):
                 v.show(row,rect)
                 en,zh,bg,fg = next(item for item in colors if item[1]==row.kind)
                 status,date = v.progress[row.position]
-                self.assertEqual(status.get(), (en,zh)[language])
+                self.assertEqual(status.get(), (en,DEFAULT_ZH[DEFAULT_EN.index(en)])[language])
                 self.assertEqual(str(status["foreground"]),fg)
                 self.assertEqual(str(date["foreground"]),fg)
                 expected = self.app["muted"](bg) if row.index<2 else bg
@@ -1060,8 +1264,8 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(v.find_label["text"], "查找")
         self.assertFalse(hasattr(v, "undo_button"))
         self.assertFalse(hasattr(v, "save_status"))
-        self.assertEqual(v.progress[0][0].get(), "投稿")
-        self.assertEqual(v.progress[0][0]["values"][:3], ("投稿","拒稿","录用"))
+        self.assertEqual(v.progress[0][0].get(), "已提交")
+        self.assertEqual(v.progress[0][0]["values"][:7], DEFAULT_ZH)
         self.close()
         v = self.open()
         self.assertEqual(v.undo_limit,10)

@@ -92,13 +92,25 @@ You can use this for a resubmission or for parallel submissions where permitted.
 
 1. Select a card and check the journal and submission date in the editor.
 2. Open the blank **Status** dropdown below the URL, or type a new name such as `With Editor`. The date defaults to today. Press **Enter** to select it and type `2026-04-14` to replace it.
-3. Press **Enter** again for the next blank row. Add `Under Review` and its date, or leave the row blank.
+3. Press **Enter** again for the next blank row. Select **Under Review** and enter its date, or leave the row blank.
 
 ![The editor shows Submitted, With Editor and Under Review in matching colors with a blank row for the next status](Picture/17-progress-en.png)
 
-The dropdown includes **Submitted** (blue), **Rejected** (red), **Accepted** (green) and names you have saved. The three built-in colors stay the same in both languages. Each new custom name gets a randomly chosen color. Cards with the same name share that color, and the editor uses it for the status and date text. You can repeat a status on different dates.
+The dropdown starts with seven default statuses, shown in the language you select in Settings.
 
-![Status dropdown with the three built-in choices and two saved custom names](Picture/09-date-en.png)
+| English | 简体中文 |
+| --- | --- |
+| Submitted | 已提交 |
+| Under Review | 外审中 |
+| Revision | 返修中 |
+| Major Revision | 大修 |
+| Minor Revision | 小修 |
+| Accepted | 已录用 |
+| Rejected | 已拒稿 |
+
+![The seven default statuses, followed by the saved custom name With Editor](Picture/09-date-en.png)
+
+Custom names follow the defaults. An existing `Under Review` entry now uses the built-in choice and appears only once in the list. You can search for a default status in either language and record multiple rounds of review or revision on different dates. Each new custom name gets a random color that follows it across the timeline and editor.
 
 Click a card to highlight its row, then edit the name or date. Clearing the name clears that date. A half-filled row or a date before submission keeps the outline red. Press **Ctrl + S** to see the error. Drag the divider upward to see more rows.
 
@@ -110,17 +122,33 @@ Click **Remove** next to a decision or custom status to clear that event. You ca
 
 ## Manage custom statuses
 
-Press **Ctrl + ,** and open **Custom statuses**. The built-in Submitted, Rejected and Accepted choices keep their original names and colors.
+Press **Ctrl + ,** and open **Custom statuses**. You can rename a custom choice or merge it into another custom or built-in status. Changes to records apply to **the open log only**.
 
-**Remove a typo.** If a card still says `With Editro`, correct that record in the editor first. Then select the misspelled name in Settings, click **Remove choice** and click **Save**.
+### Correct the same typo across submissions
 
-![The misspelled With Editro option selected in Custom statuses, with the correctly spelled With Editor above it](Picture/22-status-manager-en.png)
+1. Select the misspelled **With Editro** in the list. Type or select **With Editor** under **New name**.
+2. If that name exists, the button changes to **Merge**. Check the number of matching entries and the preview of the target colors.
+3. Click **Merge**, then **Save**. Both entries in this example now use the existing With Editor spelling, text color and background.
 
-Removing a choice leaves existing records and dates intact. The old name stays out of the dropdown even when you reopen a log that contains it. To bring it back, check **Show removed choices**, select the name and click **Restore choice → Save**.
+![Merging two entries named With Editro into With Editor, with the destination colors previewed](Picture/22-status-manager-en.png)
+
+Matching ignores letter case. The merge keeps distinct dates and combines duplicate entries for the same submission on the same date. If the result would give a submission two submission dates or two decisions, the app reports the conflict and leaves the log unchanged.
+
+### Rename a status and keep its colors
+
+Select a custom status, then type an unused name. Double-click the row or press **F2** to start with the old spelling. Click **Rename** and **Save**. The example changes `Editor Assigned` to `Handling Editor Assigned` and retains its green palette.
+
+![Renaming a custom status to a new name keeps its original colors](Picture/24-rename-en.png)
+
+You can stage several changes before saving. With history enabled, **Ctrl + Z** reverses the entire batch of record changes. **Ctrl + Shift + Z** reapplies it. To correct just one card, edit the status row in the main window.
+
+### Remove a choice or change its colors
+
+**Remove choice** takes a name off the dropdown while keeping existing records and dates intact. Click **Save** to apply. To bring it back, check **Show removed choices**, select the name and click **Restore choice → Save**.
 
 **Change a color.** Select a name, then choose **Text color** for the status and date or **Card color** for the background. Compare **In progress** and **Decided** in the preview before saving.
 
-![Under Review with custom purple lettering and a pale background in both preview states](Picture/23-status-colors-en.png)
+![Revision Requested with custom purple lettering and a pale background in both preview states](Picture/23-status-colors-en.png)
 
 **Save** applies the colors to matching statuses across local logs and future Excel exports. **Reset colors** restores the original random palette for that name. **Cancel** discards unsaved changes to the list and colors.
 
@@ -183,7 +211,7 @@ Choose a timeline view, right-click, and select **Export to Excel**. The workboo
 
 ## JSON format
 
-Each object represents one submission. Keep the same `id` for the same manuscript. The `status` array contains one `submitted` entry, any number of custom updates and at most one decision, either `accepted` or `rejected`. Each entry has a `name` and a `date` in `YYYY-MM-DD` format. All other fields hold text.
+Each object represents one submission. Keep the same `id` for the same manuscript. The `status` array contains one `submitted` entry and at most one decision, either `accepted` or `rejected`. The intermediate entries can include `Under Review`, `Revision`, `Major Revision`, `Minor Revision` and your own names. Each entry has a `name` and a `date` in `YYYY-MM-DD` format. All other fields hold text.
 
 ```json
 [
