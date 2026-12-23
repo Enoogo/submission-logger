@@ -8,9 +8,9 @@ Track each paper on one row, even when it goes to more than one journal. Each su
 
 Read **#1** from left to right. The author submitted the paper on January 6 and received a rejection on February 9. The second submission went out on March 12, reached **With Editor** on April 6 and was accepted on May 18. The five cards represent two submissions. All screenshots use sample data.
 
-**Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a light gray tint. The May submission to another journal keeps its original blue.
+**Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a pale, almost white tint. The May submission to another journal keeps its original blue.
 
-[Get started](#start-on-windows) · [Search](#find-a-submission) · [Save and undo](#autosave-and-undo) · [Record a submission](#record-a-submission) · [Add a status](#add-a-status) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
+[Get started](#start-on-windows) · [Search](#find-a-submission) · [Undo and redo](#autosave-undo-and-redo) · [Record a submission](#record-a-submission) · [Add a status](#add-a-status) · [Manage custom statuses](#manage-custom-statuses) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
 
 ## Start on Windows
 
@@ -45,7 +45,7 @@ Both titles on row **#1** contain `walking`. The counter shows **2 / 2** because
 
 Search ignores case. Pressing **Ctrl + F** again selects your query so you can replace it.
 
-## Autosave and undo
+## Autosave, undo and redo
 
 **The background shows the event. The outline shows whether your edits have been saved.** Here the same rejection card keeps its pink background while the author edits the title.
 
@@ -55,9 +55,13 @@ Search ignores case. Pressing **Ctrl + F** again selects your query so you can r
 
 The app saves after about **one second** without typing. Press **Ctrl + S** to save immediately. Switching cards, opening a different log or closing the window also saves pending changes first. Selecting a blank cell leaves the outline green until you type.
 
-- **Ctrl + Z** in the editor or timeline cancels pending input first. With no pending edits, it reverses the latest saved change in the open log, including a deletion or decision. Each undo updates the file immediately. Undo history survives a restart.
-- **Settings → Undo steps** controls how many saved changes to keep per log. The default is **50**. Choose 0–1000 and click **Save**. Lowering the limit trims older steps across logs. Zero disables saved history.
-- **Clear all undo history** removes every log's undo steps for this Windows user after confirmation. It takes effect immediately, even if you then cancel Settings. The submission files stay unchanged.
+- **Ctrl + Z** in the editor or timeline cancels pending input first. With no pending edits, it reverses the latest saved change in the open log, including a deletion or decision.
+- **Ctrl + Shift + Z** redoes the last change you undid. Press it again to move forward another step. For example, if you accidentally undo a review update, redo brings back its name and date.
+
+Undo and redo of saved changes update the file immediately and survive a restart. Saving a new edit clears the remaining redo steps for that log. Pending input can be restored in the current window and then follows the usual autosave rules. Neither shortcut changes records while you are typing a search query.
+
+- **Settings → Undo steps** controls how many saved changes to keep per log. The default is **50**. Choose 0–1000 and click **Save**. Lowering the limit trims older steps across logs. Zero disables saved undo and redo history.
+- **Clear all undo history** clears both undo and redo for every log under this Windows user after confirmation. It takes effect immediately, even if you then cancel Settings. Submission files and custom status preferences stay intact.
 
 If the outline stays red, press **Ctrl + S** to see the error. Check the dates, URL, custom field names and file permissions. The app keeps your input in place until you fix the problem or undo the pending edits.
 
@@ -100,9 +104,25 @@ Click a card to highlight its row, then edit the name or date. Clearing the name
 
 ## Record a decision
 
-Select a card for the correct journal. In the next blank **Status** row choose **Rejected** or **Accepted** and check the date. After saving, every card for that submission gets a subtle gray tint. Removing the decision restores the original colors. Each submission needs one **Submitted** entry and can have at most one decision.
+Select a card for the correct journal. In the next blank **Status** row choose **Rejected** or **Accepted** and check the date. After saving, the card backgrounds for that submission fade toward white while the text keeps its color. Removing the decision restores the original backgrounds. Each submission needs one **Submitted** entry and can have at most one decision.
 
 Click **Remove** next to a decision or custom status to clear that event. You can also click its card and press **Delete** or **Backspace**. Deleting a **Submitted** card removes that entire submission and its statuses. Other submissions on the same row stay intact. In a text box, these keys edit text.
+
+## Manage custom statuses
+
+Press **Ctrl + ,** and open **Custom statuses**. The built-in Submitted, Rejected and Accepted choices keep their original names and colors.
+
+**Remove a typo.** If a card still says `With Editro`, correct that record in the editor first. Then select the misspelled name in Settings, click **Remove choice** and click **Save**.
+
+![The misspelled With Editro option selected in Custom statuses, with the correctly spelled With Editor above it](Picture/22-status-manager-en.png)
+
+Removing a choice leaves existing records and dates intact. The old name stays out of the dropdown even when you reopen a log that contains it. To bring it back, check **Show removed choices**, select the name and click **Restore choice → Save**.
+
+**Change a color.** Select a name, then choose **Text color** for the status and date or **Card color** for the background. Compare **In progress** and **Decided** in the preview before saving.
+
+![Under Review with custom purple lettering and a pale background in both preview states](Picture/23-status-colors-en.png)
+
+**Save** applies the colors to matching statuses across local logs and future Excel exports. **Reset colors** restores the original random palette for that name. **Cancel** discards unsaved changes to the list and colors.
 
 ## Add fields
 
@@ -140,6 +160,7 @@ The last column always shows the period after the latest event, including custom
 | Enter / Shift + Enter in search | Go to the next / previous match |
 | Esc | Close search and keep the selected card |
 | Ctrl + Z | Undo pending input or the last saved change |
+| Ctrl + Shift + Z | Redo the last change you undid |
 | Ctrl + N | Start a submission |
 | Ctrl + S | Write pending changes immediately |
 | Ctrl + , | Open settings |
@@ -189,6 +210,6 @@ Built-in keys use English in both interface languages. Custom field names and cu
 ## Files, backups and conflicts
 
 - Keep your JSON log for migration and make periodic copies in a separate folder. This version uses undo history in place of rewriting a full `.json.bak` on every save. Existing backups are left alone.
-- Preferences and undo history live in `%APPDATA%\SubmissionViewer\settings.json` and `%APPDATA%\SubmissionViewer\undo.sqlite3`. History can contain earlier record details. It follows the local file path and is independent of the window memory setting.
-- The same local database remembers custom status names and colors across logs and restarts. Clearing undo history keeps those choices. Moving just the JSON file to another computer preserves the names and dates. New colors are assigned on that computer.
+- Preferences live in `%APPDATA%\SubmissionViewer\settings.json`. The undo and redo history in `%APPDATA%\SubmissionViewer\undo.sqlite3` can contain earlier record details. It follows the local file path and is independent of the window memory setting.
+- The same local database remembers custom colors and removed dropdown choices across logs and restarts. Clearing history keeps those choices. Moving just the JSON file to another computer preserves the names and dates. New colors are assigned on that computer.
 - Renaming or moving a log starts a separate history. If another app changes the file, the viewer blocks conflicting writes. Copy your pending text elsewhere, press **Ctrl + Z** to cancel those edits, then **F5** to reload. Old steps that no longer match the file are discarded.

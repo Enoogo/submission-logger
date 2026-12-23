@@ -8,7 +8,7 @@ from bisect import bisect_right
 import tempfile
 import os
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, colorchooser
 from tkinter.font import Font
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -42,6 +42,17 @@ TRANSLATIONS = {
     '值': 'Value',
     '请同时填写状态名称和日期。': 'Enter both the status name and its date.',
     '无法保存状态选项': 'Could not save status choices',
+    '自定义状态': 'Custom statuses',
+    '显示已删除的选项': 'Show removed choices',
+    '删除选项': 'Remove choice',
+    '恢复选项': 'Restore choice',
+    '文字颜色': 'Text color',
+    '卡片底色': 'Card color',
+    '重置配色': 'Reset colors',
+    '进行中': 'In progress',
+    '已出结果': 'Decided',
+    '已删除': 'Removed',
+    '暂无自定义状态': 'No custom statuses yet',
     '请先为原有的自定义字段 status 改名。': 'Please rename the existing custom field named status.',
     '文件已被其他程序修改，请先刷新，避免覆盖。': 'The file has changed. Refresh before saving.',
     '期刊': 'Journal',
@@ -53,10 +64,11 @@ TRANSLATIONS = {
     '请先保存': 'Save first',
     '撤回步数': 'Undo steps',
     '清空所有撤回历史': 'Clear all undo history',
-    '清空所有日志的撤回记录？日志内容不会改变，此操作无法撤销。': 'Clear undo history for all logs? Your submissions will stay intact. This cannot be undone.',
+    '清空所有日志的撤回和重做记录？日志内容不会改变，此操作无法撤销。': 'Clear undo and redo history for all logs? Your submissions will stay intact. This cannot be undone.',
     '撤回步数须为 0 到 1000 的整数。': 'Enter a whole number from 0 to 1000.',
     '无法读取撤回历史': 'Could not read undo history',
     '无法撤回': 'Could not undo',
+    '无法重做': 'Could not redo',
     '撤回历史已更改，请刷新日志。': 'Undo history has changed. Refresh the log.',
     '请填写 ID。': 'Enter a manuscript ID.',
     '日期格式应为 YYYY-MM-DD。': 'Use YYYY-MM-DD for dates.',
@@ -277,8 +289,20 @@ def hue_colors(hue):
 
 
 def muted(color):
-    # A subtle neutral tint keeps the status hue easy to identify.
-    return "#" + "".join(f"{round(int(color[i:i+2],16)*.78+178*.22):02x}" for i in (1,3,5))
+    # Mix the background with near-white gray, leaving the lettering untouched.
+    return "#" + "".join(f"{round(int(color[i:i+2],16)*.55+250*.45):02x}" for i in (1,3,5))
+
+
+class StatusChoice(NamedTuple):
+    name: str
+    hue: int
+    background: str | None = None
+    foreground: str | None = None
+    removed: bool = False
+
+    def colors(self):
+        bg, fg = hue_colors(self.hue)
+        return self.background or bg, self.foreground or fg
 
 
 def status_label(kind):
@@ -383,12 +407,17 @@ def history_db():
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE IF NOT EXISTS undo (
-                step INTEGER PRIMARY KEY, log TEXT NOT NULL, digest BLOB NOT NULL,
-                pos INTEGER NOT NULL, action TEXT NOT NULL, previous TEXT)""")
+            for table in ("undo", "redo"):
+                db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
+                    step INTEGER PRIMARY KEY, log TEXT NOT NULL, digest BLOB NOT NULL,
+                    pos INTEGER NOT NULL, action TEXT NOT NULL, previous TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS by_log ON undo(log, step)")
+            db.execute("CREATE INDEX IF NOT EXISTS redo_by_log ON redo(log, step)")
             db.execute("""CREATE TABLE IF NOT EXISTS status_choices (
                 key TEXT PRIMARY KEY, name TEXT NOT NULL, hue INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS status_preferences (
+                key TEXT PRIMARY KEY, background TEXT, foreground TEXT,
+                removed INTEGER NOT NULL DEFAULT 0)""")
             yield db
     finally:
         db.close()
@@ -404,30 +433,37 @@ def log_key(path):
 
 
 def trim_history(db, key, limit):
-    db.execute("""DELETE FROM undo WHERE log=? AND step <= (
-        SELECT step FROM undo WHERE log=? ORDER BY step DESC LIMIT 1 OFFSET ?)""",
-        (key, key, limit))
+    for table in ("undo", "redo"):
+        db.execute(f"""DELETE FROM {table} WHERE log=? AND step <= (
+            SELECT step FROM {table} WHERE log=? ORDER BY step DESC LIMIT 1 OFFSET ?)""",
+            (key, key, limit))
 
 
 def resize_history(limit):
     with history_db() as db:
         if limit == 0:
             db.execute("DELETE FROM undo")
+            db.execute("DELETE FROM redo")
         else:
-            for key, in db.execute("SELECT DISTINCT log FROM undo").fetchall():
+            for key, in db.execute("SELECT log FROM undo UNION SELECT log FROM redo").fetchall():
                 trim_history(db, key, limit)
 
 
 def history_count(db, key):
-    return db.execute("SELECT count(*) FROM undo WHERE log=?", (key,)).fetchone()[0]
+    return db.execute("""SELECT (SELECT count(*) FROM undo WHERE log=?),
+                                (SELECT count(*) FROM redo WHERE log=?)""", (key,key)).fetchone()
 
 
 def check_history(db, key, raw):
     # A replaced or externally edited file must not inherit stale record indices.
-    head = db.execute("SELECT digest FROM undo WHERE log=? ORDER BY step DESC LIMIT 1",
-                      (key,)).fetchone()
-    if head and (raw is None or head[0] != hashlib.sha256(raw).digest()):
-        db.execute("DELETE FROM undo WHERE log=?", (key,))
+    digest = hashlib.sha256(raw).digest() if raw is not None else None
+    for table in ("undo", "redo"):
+        head = db.execute(f"SELECT digest FROM {table} WHERE log=? ORDER BY step DESC LIMIT 1",
+                          (key,)).fetchone()
+        if head and head[0] != digest:
+            db.execute("DELETE FROM undo WHERE log=?", (key,))
+            db.execute("DELETE FROM redo WHERE log=?", (key,))
+            break
 
 
 def history_size(path, raw, limit):
@@ -459,52 +495,173 @@ def replace_log(path, old, raw):
         tmp.unlink(missing_ok=True)
 
 
-def write_record(path, raw, data, limit, index=None, record=None):
-    """Apply one insertion, edit or deletion. With no index, pop an inverse operation."""
+def write_record(path, raw, data, limit, index=None, record=None, *, redo=False):
+    """Apply a change, or replay a saved step and push its inverse to the other stack."""
     key = log_key(path)
     with history_db() as db:
         check_history(db, key, raw)
         updated = data.copy()
-        undoing = index is None
-        if undoing:
-            step = db.execute("""SELECT step, pos, action, previous FROM undo
+        replay = index is None
+        source, destination = ("redo","undo") if redo else ("undo","redo")
+        if replay:
+            step = db.execute(f"""SELECT step, pos, action, previous FROM {source}
                 WHERE log=? ORDER BY step DESC LIMIT 1""", (key,)).fetchone()
             if not step:
                 raise ValueError(tr("撤回历史已更改，请刷新日志。"))
             step_id, index, action, previous = step
-            if action == "insert":
-                updated.pop(index)
-            elif action == "delete":
-                updated.insert(index, json.loads(previous))
-            else:
-                updated[index] = json.loads(previous)
-            db.execute("DELETE FROM undo WHERE step=?", (step_id,))
-        elif index == len(data):
-            action, previous = "insert", None
-            updated.append(record)
+            db.execute(f"DELETE FROM {source} WHERE step=?", (step_id,))
+            # Each stored step describes the operation being reversed.
+            action = {"insert":"delete", "delete":"insert", "edit":"edit"}[action]
+            record = json.loads(previous) if previous is not None else None
+        else:
+            db.execute("DELETE FROM redo WHERE log=?", (key,))
+            destination = "undo"
+            action = "insert" if index == len(data) else ("delete" if record is None else "edit")
+
+        previous = None
+        if action == "insert":
+            updated.insert(index, record)
         else:
             previous = json.dumps(data[index], ensure_ascii=False)
-            if record is None:
-                action = "delete"
+            if action == "delete":
                 updated.pop(index)
             else:
-                action = "edit"
                 updated[index] = record
 
         parsed, events = parse_records(updated)
         new_raw = (json.dumps(parsed, ensure_ascii=False, indent=2)+"\n").encode()
         digest = hashlib.sha256(new_raw).digest()
-        if undoing:
-            # The initial JSON may have used different whitespace or omitted fields.
-            db.execute("""UPDATE undo SET digest=? WHERE step=(
-                SELECT max(step) FROM undo WHERE log=?)""", (digest, key))
-        elif limit:
-            db.execute("INSERT INTO undo(log,digest,pos,action,previous) VALUES (?,?,?,?,?)",
+        if replay:
+            db.execute(f"""UPDATE {source} SET digest=? WHERE step=(
+                SELECT max(step) FROM {source} WHERE log=?)""", (digest, key))
+        if limit:
+            db.execute(f"INSERT INTO {destination}(log,digest,pos,action,previous) VALUES (?,?,?,?,?)",
                        (key, digest, index, action, previous))
         trim_history(db, key, limit)
-        count = history_count(db, key)
+        counts = history_count(db, key)
         replace_log(path, raw, new_raw)
-    return new_raw, parsed, events, count, index
+    return new_raw, parsed, events, counts, index
+
+
+class StatusManager(ttk.Frame):
+    """Edit a private copy until the settings dialog is saved."""
+    def __init__(self, parent, palette):
+        super().__init__(parent, padding=16)
+        self.original = palette.copy()
+        self.choices = palette.copy()
+        self.show_removed = tk.BooleanVar(self, False)
+        head = ttk.Frame(self)
+        head.pack(fill="x", pady=(0,8))
+        ttk.Label(head, text=tr("自定义状态"), font=(FONT,11,"bold")).pack(side="left")
+        ttk.Checkbutton(head, text=tr("显示已删除的选项"), variable=self.show_removed,
+                        command=self.refresh).pack(side="right")
+        pane = ttk.Frame(self)
+        pane.pack(fill="both", expand=True)
+        tree = self.tree = ttk.Treeview(pane, columns=("name","fg","bg"), show="headings",
+                                         selectmode="browse", height=7)
+        for col,label,width in (("name","状态",180),("fg","文字颜色",88),("bg","卡片底色",88)):
+            align = "w" if col=="name" else "center"
+            tree.heading(col, text=tr(label), anchor=align)
+            tree.column(col, width=width, stretch=col=="name", anchor=align)
+        scroll = ttk.Scrollbar(pane, command=tree.yview)
+        scroll.pack(side="right",fill="y")
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(fill="both",expand=True)
+        tree.bind("<<TreeviewSelect>>", self.preview)
+        self.empty_label = ttk.Label(tree, text=tr("暂无自定义状态"), foreground="#526477")
+        preview = ttk.Frame(self)
+        preview.pack(fill="x", pady=(12,10))
+        self.samples = []
+        for i,caption in enumerate(("进行中","已出结果")):
+            preview.columnconfigure(i, weight=1, uniform="sample")
+            ttk.Label(preview, text=tr(caption), foreground="#526477").grid(row=0,column=i,sticky="w",padx=4)
+            sample = tk.Label(preview, font=(FONT,10,"bold"),width=1,height=2,anchor="w",padx=10)
+            sample.grid(row=1,column=i,padx=3,pady=4,sticky="ew")
+            self.samples.append(sample)
+        buttons = ttk.Frame(self)
+        buttons.pack(fill="x")
+        self.color_buttons = []
+        for text,cmd in (("文字颜色",lambda:self.pick("foreground")),
+                         ("卡片底色",lambda:self.pick("background")),("重置配色",self.reset)):
+            button = ttk.Button(buttons, text=tr(text), width=-9, command=cmd)
+            button.pack(side="left",padx=(0,5))
+            self.color_buttons.append(button)
+        self.remove = ttk.Button(buttons, command=self.toggle_removed, width=-10)
+        self.remove.pack(side="right")
+        note = ("Remove a choice to take it off the dropdown. Existing records keep their names and dates."
+                if EN else "删除选项只影响下拉列表，已有记录的名称和日期会保留。")
+        ttk.Label(self,text=note,wraplength=395,foreground="#526477").pack(anchor="w",pady=(12,0))
+        self.refresh()
+
+    def selected_key(self):
+        selected = self.tree.selection()
+        return self.keys[int(selected[0])] if selected else None
+
+    def refresh(self, selected=None):
+        tree = self.tree
+        tree.delete(*tree.get_children())
+        self.keys = []
+        for key,choice in self.choices.items():
+            if choice.removed and not self.show_removed.get():
+                continue
+            iid = str(len(self.keys))
+            self.keys.append(key)
+            bg, fg = choice.colors()
+            name = choice.name + ("  ·  "+tr("已删除") if choice.removed else "")
+            tree.tag_configure(iid, foreground=fg, background=bg)
+            tree.insert("", "end", iid=iid, values=(name,fg,bg), tags=(iid,))
+        if self.keys:
+            self.empty_label.place_forget()
+            iid = str(self.keys.index(selected) if selected in self.keys else 0)
+            tree.selection_set(iid)
+            tree.focus(iid)
+            tree.see(iid)
+        else:
+            self.empty_label.place(relx=.5, rely=.5, anchor="center")
+        self.preview()
+
+    def preview(self, event=None):
+        choice = self.choices.get(self.selected_key())
+        bg,fg = choice.colors() if choice else (BG,INK)
+        for sample,fill in zip(self.samples,(bg,muted(bg))):
+            sample.configure(text=choice.name if choice else "—", bg=fill,fg=fg)
+        for button in self.color_buttons:
+            button.state(["!disabled"] if choice and not choice.removed else ["disabled"])
+        self.remove.configure(text=tr("恢复选项" if choice and choice.removed else "删除选项"))
+        self.remove.state(["!disabled"] if choice else ["disabled"])
+
+    def pick(self, field):
+        key = self.selected_key()
+        if key is None:
+            return
+        choice = self.choices[key]
+        bg,fg = choice.colors()
+        text = field=="foreground"
+        _, color = colorchooser.askcolor(color=fg if text else bg, parent=self.winfo_toplevel(),
+                                        title=tr("文字颜色" if text else "卡片底色"))
+        if color:
+            self.choices[key] = choice._replace(**{field:color.lower()})
+            self.refresh(key)
+
+    def reset(self):
+        key = self.selected_key()
+        if key is not None:
+            self.choices[key] = self.choices[key]._replace(background=None,foreground=None)
+            self.refresh(key)
+
+    def toggle_removed(self):
+        key = self.selected_key()
+        if key is not None:
+            choice = self.choices[key]
+            self.choices[key] = choice._replace(removed=not choice.removed)
+            self.refresh(key)
+
+    def save(self, db):
+        for key, choice in self.choices.items():
+            if choice != self.original[key]:
+                db.execute("""INSERT OR REPLACE INTO status_preferences
+                            (key,background,foreground,removed) VALUES (?,?,?,?)""",
+                           (key,choice.background,choice.foreground,choice.removed))
 
 
 class Viewer(tk.Tk):
@@ -520,6 +677,8 @@ class Viewer(tk.Tk):
         if type(self.undo_limit) is not int or not 0 <= self.undo_limit <= MAX_UNDO:
             self.undo_limit = DEFAULT_UNDO
         self.undo_count = 0
+        self.redo_count = 0
+        self.pending_redo = None
         self.save_job = None
         self.filling = False
         global EN
@@ -554,8 +713,9 @@ class Viewer(tk.Tk):
         self.bind("<Escape>", self.close_find)
         for key in ("Return", "KP_Enter"):
             self.find_entry.bind(f"<{key}>", lambda e: self.find(-1 if e.state & 1 else 1))
-        # Editing a query must never undo a submission.
-        self.find_entry.bind("<Control-z>", lambda e: "break")
+        # Editing a query must never change a submission.
+        for shortcut in ("<Control-z>", "<Control-Shift-Z>", "<Control-Shift-z>"):
+            self.find_entry.bind(shortcut, lambda e: "break")
         top.configure(height=self.find_entry.winfo_reqheight()+10)
         top.pack_propagate(False)
         self.by_month = bool(state.get("by_month",False))
@@ -627,6 +787,8 @@ class Viewer(tk.Tk):
         url.bind("<Control-Button-1>",self.browse)
         self.bind("<Control-s>",lambda e:self.leave())
         self.bind("<Control-z>",self.undo)
+        self.bind("<Control-Shift-Z>", self.redo)
+        self.bind("<Control-Shift-z>", self.redo)
         self.protocol("WM_DELETE_WINDOW",self.close_viewer)
         self.current = None
         self.data = []
@@ -1205,6 +1367,8 @@ class Viewer(tk.Tk):
         menu_body = ttk.Frame(tabs,padding=16)
         tabs.add(body, text="Table and startup" if EN else "表格与启动")
         tabs.add(menu_body, text=tr("右键菜单"))
+        manager = StatusManager(tabs, self.palette)
+        tabs.add(manager, text=tr("自定义状态"))
         body.columnconfigure(0, weight=1)
         ttk.Label(body,text=tr("视图默认值"),font=(FONT,11,"bold")).grid(row=0,column=0,sticky="w")
         for j,key in enumerate(ACTIONS[:2]):
@@ -1272,14 +1436,14 @@ class Viewer(tk.Tk):
         steps.set(self.undo_limit)
         steps.pack(side="left",padx=10)
 
-        notice = ("Per log · 0 disables undo. Lowering this limit removes older steps."
-                  if EN else "每份日志单独计算。设为 0 将关闭撤回，调低步数会删除更早的记录。")
+        notice = ("Per log · 0 disables saved undo and redo. Lower limits remove older steps."
+                  if EN else "每份日志单独计算。设为 0 关闭已保存的撤回和重做，调低步数会删除旧记录。")
         ttk.Label(body,text=notice,foreground="#526477").grid(
             row=18,columnspan=3,sticky="w",pady=(4,0))
 
         def clear_history():
             if not messagebox.askyesno(tr("清空所有撤回历史"),
-                    tr("清空所有日志的撤回记录？日志内容不会改变，此操作无法撤销。"),
+                    tr("清空所有日志的撤回和重做记录？日志内容不会改变，此操作无法撤销。"),
                     parent=win,default="no"):
                 return
             try:
@@ -1287,7 +1451,8 @@ class Viewer(tk.Tk):
             except SAVE_ERRORS as exc:
                 messagebox.showerror(tr("设置未保存"),str(exc),parent=win)
                 return
-            self.undo_count = 0
+            self.undo_count = self.redo_count = 0
+            self.pending_redo = None
             clear_button.state(["disabled"])
 
         clear_button = ttk.Button(history,text=tr("清空所有撤回历史"),command=clear_history)
@@ -1318,7 +1483,15 @@ class Viewer(tk.Tk):
                 if limit < self.undo_limit:
                     resize_history(limit)
                     self.undo_count = min(self.undo_count, limit)
-                save_preferences(obj)
+                    self.redo_count = min(self.redo_count, limit)
+                    self.pending_redo = None
+                if manager.choices != manager.original:
+                    with history_db() as db:
+                        manager.save(db)
+                        save_preferences(obj)
+                    self.palette = manager.choices
+                else:
+                    save_preferences(obj)
             except SAVE_ERRORS as exc:
                 messagebox.showerror(tr("设置未保存"),str(exc),parent=win)
                 return
@@ -1334,6 +1507,8 @@ class Viewer(tk.Tk):
             self.localize()
             if language_changed:
                 self.fill()
+            elif manager.choices != manager.original:
+                self.accept_panel()
             if changed:
                 self.apply_defaults()
             self.redraw_position()
@@ -1459,9 +1634,9 @@ class Viewer(tk.Tk):
                 self.draw(preserve=self.draft)
             return
         try:
-            self.undo_count = history_size(path, raw, self.undo_limit)
+            self.undo_count, self.redo_count = history_size(path, raw, self.undo_limit)
         except SAVE_ERRORS as exc:
-            self.undo_count = 0
+            self.undo_count = self.redo_count = 0
             messagebox.showwarning(tr("无法读取撤回历史"), str(exc))
         if path == self.path and raw == self.raw:
             if opening:
@@ -1471,6 +1646,7 @@ class Viewer(tk.Tk):
             self.close_find()
             self.manual_widths.clear(); self.manual_heights.clear()
             self.id_width = 90
+        self.pending_redo = None
         self.path, self.raw, self.data, self.events = path, raw, data, events
         self.draft = False
         self.reindex()
@@ -1483,17 +1659,20 @@ class Viewer(tk.Tk):
         names = {e.kind.casefold():e.kind for e in self.events if e.kind not in EVENT_NAMES}
         def populate(db):
             if db is not None:
-                for key, name, hue in db.execute("SELECT key,name,hue FROM status_choices ORDER BY rowid"):
-                    self.palette[key] = (name, hue)
+                choices = db.execute("""SELECT c.key,c.name,c.hue,p.background,p.foreground,p.removed
+                    FROM status_choices c LEFT JOIN status_preferences p ON p.key=c.key ORDER BY c.rowid""")
+                self.palette = {key:StatusChoice(name,hue,bg,fg,bool(removed))
+                                for key,name,hue,bg,fg,removed in choices
+                                if status_kind(name) not in EVENT_NAMES}
             for key, name in names.items():
                 if key in self.palette:
                     continue
                 hue = self.preview_hues.get(key)
                 if hue is None:
-                    hue = random_hue(h for _,h in self.palette.values())
+                    hue = random_hue(choice.hue for choice in self.palette.values())
                 if db is not None:
                     db.execute("INSERT INTO status_choices VALUES (?,?,?)", (key,name,hue))
-                self.palette[key] = (name,hue)
+                self.palette[key] = StatusChoice(name,hue)
         try:
             with history_db() as db:
                 populate(db)
@@ -1503,7 +1682,8 @@ class Viewer(tk.Tk):
         self.preview_hues.clear()
 
     def status_choices(self):
-        return [status_label(kind) for kind in EVENT_NAMES] + [name for name,_ in self.palette.values()]
+        return [status_label(kind) for kind in EVENT_NAMES] + [
+            choice.name for choice in self.palette.values() if not choice.removed]
 
     def status_colors(self, kind):
         kind = status_kind(kind)
@@ -1511,9 +1691,9 @@ class Viewer(tk.Tk):
             return COLORS[kind]
         key = kind.casefold()
         if key in self.palette:
-            return hue_colors(self.palette[key][1])
+            return self.palette[key].colors()
         if key not in self.preview_hues:
-            self.preview_hues[key] = random_hue(h for _,h in self.palette.values())
+            self.preview_hues[key] = random_hue(choice.hue for choice in self.palette.values())
         return hue_colors(self.preview_hues[key])
 
     def event_colors(self, event):
@@ -1739,7 +1919,7 @@ class Viewer(tk.Tk):
             key = kind.casefold()
             if kind not in COLORS and key not in self.palette:
                 if name.preview is None:
-                    name.preview = random_hue([h for _,h in self.palette.values()] +
+                    name.preview = random_hue([choice.hue for choice in self.palette.values()] +
                                               list(self.preview_hues.values()))
                 self.preview_hues.setdefault(key, name.preview)
             color = self.status_colors(kind)[1]
@@ -1758,7 +1938,7 @@ class Viewer(tk.Tk):
         elif bottom > self.extra.canvasy(height):
             self.extra.yview_moveto((bottom-height) / sheet_height)
 
-    def add_field(self, key="", value="", suggested=False, *, progress=False):
+    def add_field(self, key="", value="", *, suggestion=None, progress=False):
         pairs = self.progress if progress else self.pairs
         line = ttk.Frame(self.progress_lines if progress else self.lines)
         line.pack(fill="x")
@@ -1770,7 +1950,7 @@ class Viewer(tk.Tk):
         else:
             a = ttk.Entry(line, width=22, cursor="xterm")
         b = ttk.Entry(line,width=14,cursor="xterm")
-        a.suggestion = key if suggested else None
+        a.suggestion = suggestion
         a.value = tk.StringVar(value=key)
         b.value = tk.StringVar(value=value)
         a.caption = ttk.Label(line, text=tr("状态" if progress else "字段"), width=7, foreground=INK)
@@ -1854,6 +2034,25 @@ class Viewer(tk.Tk):
             return [p for p in ((a.value.get(),b.value.get()) for a,b in pairs) if any(p)]
         return [w.value.get() for w in self.fields.values()], values(self.progress), values(self.pairs)
 
+    def rebuild_rows(self, statuses, fields, selected, auto=None):
+        for group in (self.progress_lines, self.lines):
+            for child in group.winfo_children():
+                child.destroy()
+        self.progress.clear()
+        self.active_status = self.auto_row = None
+        self.preview_hues.clear()
+        for pos, (name,date) in enumerate(statuses):
+            entry = self.add_field(name,date,progress=True)
+            if pos == selected:
+                self.active_status = entry
+            if pos == auto:
+                self.auto_row = entry
+        self.add_field(progress=True)
+        self.pairs.clear()
+        for name,value,suggestion in fields:
+            self.add_field(name,value,suggestion=suggestion)
+        self.add_field()
+
     def fill(self):
         self.cancel_timer()
         self.filling = True
@@ -1862,21 +2061,9 @@ class Viewer(tk.Tk):
         for key,w in self.fields.items():
             w.value.set(record.get(key, ""))
             w.config(state="normal" if active else "disabled")
-        for group in (self.progress_lines, self.lines):
-            for child in group.winfo_children():
-                child.destroy()
-        self.progress.clear()
-        self.active_status = self.auto_row = None
-        self.preview_hues.clear()
-        for pos, item in enumerate(record.get("status", [])):
-            entry = self.add_field(status_label(status_kind(item["name"])), item["date"], progress=True)
-            if pos == self.position:
-                self.active_status = entry
-        self.add_field(progress=True)
-        self.pairs.clear()
-        for key in self.custom_keys:
-            self.add_field(key, record.get(key,""), suggested=key not in record)
-        self.add_field()
+        statuses = [(status_label(status_kind(s["name"])),s["date"]) for s in record.get("status", [])]
+        fields = [(k,record.get(k,""),k if k not in record else None) for k in self.custom_keys]
+        self.rebuild_rows(statuses, fields, self.position)
         self.extra.yview_moveto(0)
         self.filling = False
         self.accept_panel()
@@ -1906,6 +2093,7 @@ class Viewer(tk.Tk):
     def edited(self, *args):
         if self.filling:
             return
+        self.pending_redo = None
         self.cancel_timer()
         pending = self.snapshot() != self.clean
         self.set_pending(pending)
@@ -1967,13 +2155,16 @@ class Viewer(tk.Tk):
                 messagebox.showerror(tr("未保存"), f"{exc}\n\n"+tr("请修正输入，或按 Ctrl+Z 撤回尚未写入的修改。"), parent=self)
             return False
 
-    def commit(self, index=None, record=None, *, keep_editor=False, position=None):
+    def commit(self, index=None, record=None, *, keep_editor=False, position=None, redo=False):
         path = self.path or LOG_DIR / datetime.now().strftime("submissions-%Y%m%d-%H%M%S-%f.json")
         editing = keep_editor and not self.draft
         same_card = editing and all(
             self.data[index].get(k, "") == record.get(k, "") for k in KEYS)
-        self.raw, self.data, self.events, self.undo_count, focus = write_record(
-            path, self.raw, self.data, self.undo_limit, index, record)
+        self.raw, self.data, self.events, counts, focus = write_record(
+            path, self.raw, self.data, self.undo_limit, index, record, redo=redo)
+        self.undo_count, self.redo_count = counts
+        if index is not None:
+            self.pending_redo = None
         self.path = path
         self.reindex()
         self.draft = False
@@ -1998,7 +2189,17 @@ class Viewer(tk.Tk):
 
     def undo(self, event=None):
         self.cancel_timer()
-        if self.snapshot() != self.clean:
+        snapshot = self.snapshot()
+        if snapshot != self.clean:
+            # Preserve incomplete dates, duplicate names and other unvalidated input.
+            self.pending_redo = {
+                "depth": self.redo_count, "index": self.current, "position": self.position,
+                "cell": self.draft_cell, "fields": snapshot[0],
+                "statuses": [(a.get(),b.get()) for a,b in self.progress[:-1]],
+                "custom": [(a.get(),b.get(),a.suggestion) for a,b in self.pairs[:-1]],
+                "active": next((i for i,(a,_) in enumerate(self.progress) if a is self.active_status), None),
+                "auto": next((i for i,(a,_) in enumerate(self.progress) if a is self.auto_row), None),
+            }
             self.fill()
             self.update_matches()
         elif self.undo_count:
@@ -2006,6 +2207,41 @@ class Viewer(tk.Tk):
                 self.commit()
             except SAVE_ERRORS as exc:
                 messagebox.showerror(tr("无法撤回"), str(exc), parent=self)
+        return "break"
+
+    def restore_pending(self, pending):
+        if pending["index"] is None:
+            rect = next((r for r,cell in self.empty_cells.items() if cell == pending["cell"]), None)
+            self.new_record(rect)
+        else:
+            target = next(((e,r) for e,r in self.targets.values()
+                           if e.index == pending["index"] and e.position == pending["position"]), None)
+            if target is None:
+                return
+            self.show(*target)
+            self.reveal_selection()
+        self.filling = True
+        try:
+            for w, value in zip(self.fields.values(), pending["fields"]):
+                w.value.set(value)
+            self.rebuild_rows(pending["statuses"],pending["custom"],pending["active"],pending["auto"])
+        finally:
+            self.filling = False
+        self.edited()
+        self.update_matches()
+        if self.active_status is not None:
+            self.reveal_field(self.active_status)
+
+    def redo(self, event=None):
+        if self.snapshot() != self.clean:
+            return "break"
+        if self.pending_redo and self.pending_redo["depth"] == self.redo_count:
+            self.restore_pending(self.pending_redo)
+        elif self.redo_count:
+            try:
+                self.commit(redo=True)
+            except SAVE_ERRORS as exc:
+                messagebox.showerror(tr("无法重做"), str(exc), parent=self)
         return "break"
 
 
