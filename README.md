@@ -10,7 +10,7 @@ Read **#1** from left to right. The author submitted the paper on January 6 and 
 
 **Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a pale, almost white tint. The May submission to another journal keeps its original blue.
 
-[Get started](#start-on-windows) · [Search](#find-a-submission) · [Save, undo and redo](#saving-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Enter hex colors](#enter-hex-colors) · [Overview view](#overview-view) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
+[Get started](#start-on-windows) · [Overview by journal](#overview-by-journal) · [Search](#find-a-submission) · [Save, undo and redo](#saving-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Enter hex colors](#enter-hex-colors) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
 
 ## Start on Windows
 
@@ -19,7 +19,7 @@ Read **#1** from left to right. The author submitted the paper on January 6 and 
 3. Double-click the script. The app opens the **most recently modified** JSON file in that folder. Check the path in the title bar. You can drop a different JSON file onto the window or right-click and choose **Open log**.
 4. If there is no log, start typing in the empty editor. Press **Ctrl + S** to create a timestamped `submissions-….json` file beside the script. Closing an untouched window or discarding the first edits creates no log.
 
-To switch the interface to Chinese, press **Ctrl + ,**, select **简体中文** under **Language**, and click **Save** in Settings.
+The interface defaults to English. To switch to Chinese, press **Ctrl + ,**, select **简体中文** under **Language**, and click **Save** in Settings.
 
 If double-clicking does nothing, run these commands in PowerShell from the script folder. Close the Tk test window before running the second command.
 
@@ -215,21 +215,22 @@ Use unique names. A name such as *Editor* is available on other submissions with
 
 ![Editor with Manuscript No. and Editor fields and a blank row underneath](Picture/04-fields-en.png)
 
-## Overview view
+## Overview by journal
 
-Click the **Overview** text to the right of Daily, Monthly or Yearly. This view switches from a date timeline to an **article × journal** table.
+Click **Timeline** between the date and **Daily**, **Monthly** or **Yearly**. The date stays on the left, the middle label changes to **Overview**, and the time scale disappears. Click **Overview** to return to your previous time scale.
 
-![Overview view with manuscripts as rows and journals as columns. All statuses for one article and journal stay in one cell.](Picture/30-overview-en.png)
+![The timeline controls read 2026-01, Timeline and Daily from left to right](Picture/31-timeline-en.png)
 
-| Direction | Meaning |
-| --- | --- |
-| Rows | Manuscript IDs, one article per row |
-| Columns | Journals |
-| Cells | One submission record with every dated status shown inside the cell |
+Each row is a manuscript and each column is a journal. Follow manuscript **#1** across the example below. Its first journal rejected it in February. The **Urban Ecology** cell shows the entire second submission, from March 12 through acceptance on May 18.
 
-The same cell can show Submitted, Under Review, Revision, Rejected and other statuses together. Click a status line to select that status in the editor. If one article has multiple independent records for the same journal, the cards follow the **Cards in a cell** setting.
+![Overview with four manuscript rows and three journals. The April 21 Under Review entry is selected inside the Urban Ecology cell.](Picture/30-overview-en.png)
 
-The link changes to **Timeline** in this view. Click it to return to the last Daily, Monthly or Yearly view. The blank journal column remains available for adding another journal.
+- **Select a step.** Click its date, status or the space beside it. The outline surrounds the whole cell. A short bar marks the selected line, and the editor shows the corresponding submission and status.
+- **Find a step.** Press **Ctrl + F** and type a journal, manuscript title, status or full date. For a long history, the matching line scrolls into view.
+- **Start a submission.** Click an empty cell to prefill the manuscript ID and journal. Click the **+ New journal** column to enter another journal, or the bottom **+** row for a new manuscript. Selecting an empty cell alone creates no record. Submissions without a journal appear under **No journal**.
+- **Keep separate histories.** If you submit the same paper to the same journal several times, the histories occupy separate sections of one cell. Selecting a line edits only its submission. The row shows the latest available submission title. The editor shows the title as it was submitted to the selected journal.
+
+Journal names are sorted alphabetically. Capitalization and surrounding spaces do not create separate columns. Switching layouts keeps your selection and editor contents. In manual mode, press **Ctrl + S** to save.
 
 ## Navigate the timeline
 
@@ -243,13 +244,13 @@ By default, opening a log shows the **bottom right** of the recorded data. The h
 | Allow multiple submissions | On | Off to restrict duplicate submissions and overlapping review periods |
 | Autosave | Off | On to save after a short typing pause |
 
-The window and view preference remembers the window geometry and time scale. **Open at** controls where the timeline starts each time you open a log. The editor always scrolls vertically.
+The window and view preference remembers the window geometry, layout and time scale. **Open at** controls the starting corner in either layout. The editor always scrolls vertically. **Cards in a cell** applies to the timeline only.
 
 | Side by side | Stacked |
 | --- | --- |
 | ![Two April events side by side on row 4](Picture/19-horizontal-en.png) | ![The same April events stacked on row 4](Picture/20-vertical-en.png) |
 
-Click the view name in the upper left to cycle through **Monthly**, **Daily**, and **Yearly**. Click the year to toggle the year-month display. Right-click the date header to show empty columns, then enable **Compact empty columns** to narrow gaps.
+Click the text to the right of **Timeline** to cycle through **Monthly**, **Daily**, and **Yearly**. Click the year to toggle the year-month display. Right-click the date header to show empty columns, then enable **Compact empty columns** to narrow gaps.
 
 The last column always shows the period after the latest event, including custom statuses. If the latest event is May 20, 2026, the blank column shows May 21 in Daily, June in Monthly and 2027 in Yearly. Hiding or compacting gaps leaves that column available. A new log starts with the current period and the next one.
 
@@ -281,7 +282,12 @@ Install the optional dependency in the same Python environment as the viewer.
 python -m pip install openpyxl
 ```
 
-Choose a timeline view, right-click, and select **Export to Excel**. The workbook follows the card layout and colors, grouping events under merged date headings or stacking them under one ID. It includes all dated statuses, the trailing blank column, titles in comments and submission links. Review the links and comments before sharing. Custom fields stay in the JSON log. In manual mode the workbook includes valid unsaved changes, and the JSON file is unchanged.
+Choose a layout, right-click, and select **Export to Excel**. In manual mode the workbook includes valid unsaved changes and leaves the JSON file untouched.
+
+- **Timeline** follows the card layout and colors, including the trailing date column. Titles appear in comments and submission links are clickable.
+- **Overview** creates `Submissions_Overview.xlsx` with one row per manuscript and one column per journal. Each cell lists full dates and statuses on separate lines. Blank lines separate submissions. A cell with one submission links to its URL. When several submissions share a cell, the comment lists their titles and URLs. The insertion row and column are omitted.
+
+Review links and comments before sharing. Custom fields stay in the JSON log.
 
 ## JSON format
 

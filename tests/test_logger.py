@@ -144,6 +144,419 @@ class ViewerCase(unittest.TestCase):
         self.v.update()
 
 
+class OverviewTests(ViewerCase):
+    """Drive the view labels and canvas in temporary, English-by-default windows."""
+    def sample(self):
+        path = self.root / "overview.json"
+        path.write_text(json.dumps([
+            {"id":"1", "title":"Night light", "journal":"Alpha", "url":"https://example.org/a",
+             "status":[{"name":"submitted","date":"2024-11-07"},
+                       {"name":"With Editor","date":"2024-12-29"},
+                       {"name":"rejected","date":"2025-01-16"}]},
+            {"id":"1", "title":"Night lighting", "journal":"Beta",
+             "status":[{"name":"submitted","date":"2025-01-19"},
+                       {"name":"Under Review","date":"2025-01-31"}]},
+            {"id":"2", "title":"Heat", "journal":"Alpha", "date":"2025-03-08"}
+        ]), "utf8")
+        return path
+
+    def toggle(self):
+        v = self.v
+        before = v.overview
+        v.view_toggle.event_generate("<Button-1>", x=8, y=6)
+        v.update()
+        self.assertNotEqual(v.overview,before)
+
+    def click_at(self,x,y):
+        v = self.v
+        c = v.canvas
+        x, y = int(x-c.canvasx(0)), int(y-c.canvasy(0))
+        self.assertTrue(0 <= x < c.winfo_width() and 0 <= y < c.winfo_height(), (x,y))
+        for sequence in ("<Motion>","<ButtonPress-1>","<ButtonRelease-1>"):
+            c.event_generate(sequence,x=x,y=y)
+        v.update()
+
+    def test_toolbar_real_order_labels_and_reopen(self):
+        path = self.sample()
+        raw = path.read_bytes()
+        v = self.open()
+        self.assertTrue(self.app["EN"])
+        self.assertFalse(v.options["autosave"])
+        self.assertEqual((v.view_toggle["text"],v.stats["text"]),("Timeline","Monthly"))
+        self.assertIsInstance(v.view_toggle,tk.Label)
+        self.assertEqual(str(v.view_toggle["cursor"]),"hand2")
+        self.assertLess(v.period.winfo_x(),v.view_toggle.winfo_x())
+        self.assertLess(v.view_toggle.winfo_x(),v.stats.winfo_x())
+        v.stats.event_generate("<Button-1>")
+        v.period.event_generate("<Button-1>")
+        v.update()
+        self.assertEqual(v.stats["text"],"Daily")
+        self.assertRegex(v.period["text"],r"^\d{4}-\d{2}$")
+        first = v.period["text"]
+        selected = (v.current,v.position)
+        self.toggle()
+        self.assertEqual(v.period["text"],first)
+        self.assertEqual(v.view_toggle["text"],"Overview")
+        self.assertFalse(v.stats.winfo_ismapped())
+        self.assertEqual((v.current,v.position),selected)
+        self.assertEqual(v.mode.get(),2)
+        self.assertEqual(v.column_keys,["Alpha","Beta",None])
+        self.close()
+        v = self.open()
+        self.assertTrue(v.overview)
+        self.assertEqual(v.view_toggle["text"],"Overview")
+        self.assertFalse(v.stats.winfo_ismapped())
+        self.assertRegex(v.period["text"],r"^\d{4}-\d{2}$")
+        self.toggle()
+        self.assertEqual(v.stats["text"],"Daily")
+        self.assertTrue(v.stats.winfo_ismapped())
+        self.assertLess(v.view_toggle.winfo_x(),v.stats.winfo_x())
+        self.assertEqual(path.read_bytes(),raw)
+
+    def test_every_timeline_mode_uses_a_separate_toggle_in_both_languages(self):
+        self.log()
+        v = self.open()
+        for language,labels in enumerate((("Timeline","Overview"),("时间轴","大视图"))):
+            if language:
+                self.set_choices(language=1)
+            for _ in range(3):
+                v.stats.event_generate("<Button-1>")
+                v.update()
+                self.assertEqual(v.view_toggle["text"],labels[0])
+                before = v.mode.get(),v.stats["text"],v.empty.get(),v.compact.get()
+                self.toggle()
+                self.assertEqual(v.view_toggle["text"],labels[1])
+                self.assertFalse(v.stats.winfo_ismapped())
+                v.next_view()
+                self.toggle()
+                self.assertEqual(before,(v.mode.get(),v.stats["text"],v.empty.get(),v.compact.get()))
+                self.assertTrue(v.stats.winfo_ismapped())
+        self.toggle()
+        self.assertEqual(v.view_toggle["text"],"大视图")
+        win = self.settings()
+        next(w for w in descendants(win) if w.winfo_name()=="language").current(0)
+        self.button(win,"保存").invoke()
+        v.update()
+        self.assertEqual(v.view_toggle["text"],"Overview")
+        self.assertFalse(v.stats.winfo_ismapped())
+
+    def test_one_cell_across_years_and_click_every_part(self):
+        path = self.sample()
+        raw = path.read_bytes()
+        v = self.open()
+        self.toggle()
+        c = v.canvas
+        self.assertEqual(v.ids,["1","2"])
+        self.assertEqual(v.article_titles["1"],"Night lighting")
+        self.assertEqual(list(v.cells["1","Alpha"]),[v.targets[0,j][0] for j in range(3)])
+        self.assertEqual(len({r for e,r in v.targets.values()}),3)
+        rect = v.targets[0,0][1]
+        x,y,right,bottom = c.coords(rect)
+        labels = [c.itemcget(item,"text") for item in c.find_all() if c.type(item)=="text"]
+        for text in ("2024-11-07","2024-12-29","2025-01-16","Alpha","With Editor","Rejected"):
+            self.assertIn(text,labels)
+        for pos in range(3):
+            center = v.line_centers[0,pos]
+            for col in (x-2,x+12,x+v.date_width+18,right-2,right+1):
+                self.click_at(col,center)
+                self.assertEqual((v.current,v.position),(0,pos))
+                self.assertEqual(v.fields["journal"].get(),"Alpha")
+                self.assertIs(v.active_status,v.progress[pos][0])
+                self.assertEqual(c.coords(v.selected),[x-1,y-1,right+1,bottom+1])
+                self.assertEqual(self.outline(), self.app["TEAL"])
+        self.click_at(right+1,y-2)
+        self.assertEqual((v.current,v.position),(0,0))
+        self.click_at(x-2,bottom+1)
+        self.assertEqual((v.current,v.position),(0,2))
+        self.click_at(v.starts[1]+160,v.line_centers[1,1])
+        self.assertEqual((v.current,v.position),(1,1))
+        self.assertEqual(v.fields["journal"].get(),"Beta")
+        self.assertEqual(path.read_bytes(),raw)
+        self.assertFalse(v.dirty())
+
+    def test_blank_cells_never_create_phantom_submissions(self):
+        path = self.sample()
+        initial = path.read_bytes()
+        v = self.open()
+        self.toggle()
+        self.click(v.grid_rects["2","Beta"])
+        self.assertTrue(v.draft)
+        self.assertEqual(v.fields["id"].get(),"2")
+        self.assertEqual(v.fields["journal"].get(),"Beta")
+        self.assertEqual(v.progress[0][1].get(),"")
+        v.fields["title"].insert(0,"Temporary title")
+        self.assertEqual(v.progress[0][0].get(),"Submitted")
+        v.fields["title"].delete(0,"end")
+        self.assertEqual(v.progress[0][0].get(),"")
+        self.assertFalse(v.dirty())
+        self.click(v.grid_rects["1",None])
+        self.assertEqual(v.fields["id"].get(),"1")
+        self.assertEqual(v.fields["journal"].get(),"")
+        self.click(v.grid_rects["","Alpha"])
+        self.assertEqual(v.fields["id"].get(),"3")
+        self.assertEqual(v.fields["journal"].get(),"Alpha")
+        self.assertFalse(v.dirty())
+        self.click(v.grid_rects["2","Beta"])
+        v.fields["title"].insert(0,"Heat")
+        v.progress[0][1].value.set("2025-04-02")
+        self.assertTrue(v.dirty())
+        self.toggle()
+        self.assertFalse(v.draft)
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(v.fields["journal"].get(),"Beta")
+        self.toggle()
+        self.assertEqual(self.outline(), self.app["UNSAVED"])
+        self.assertEqual(path.read_bytes(),initial)
+        self.assertTrue(v.save_log())
+        self.assertEqual(len(json.loads(path.read_bytes())),4)
+        self.assertEqual(v.cells["2","Beta"][0].date.date().isoformat(),"2025-04-02")
+        self.assertEqual(self.outline(),self.app["TEAL"])
+
+    def test_same_journal_multiple_records_and_dates_keep_identity(self):
+        path = self.root/"repeat.json"
+        path.write_text(json.dumps([
+            {"id":"7","journal":"Alpha","title":"First","date":"2025-03-11",
+             "status":[{"name":"With Editor","date":"2025-04-10"},
+                       {"name":"With Editor","date":"2025-04-18"}]},
+            {"id":"7","journal":"alpha","title":"Second","date":"2025-05-11"},
+            {"id":"7","journal":"","title":"No venue","date":"2026-06-11"},
+        ]),"utf8")
+        v = self.open()
+        self.toggle()
+        self.assertEqual(v.column_keys,["Alpha","",None])
+        self.assertEqual(len({r for e,r in v.targets.values() if e.journal}),1)
+        self.assertNotEqual(v.targets[2,0][1],v.targets[0,0][1])
+        self.assertIn(("7",None),v.grid_rects)
+        x = v.starts[0]+v.widths[0]-8
+        self.click_at(x,v.line_centers[1,0])
+        self.assertEqual(v.fields["title"].get(),"Second")
+        v.fields["title"].value.set("Updated")
+        self.click_at(x,v.line_centers[0,2])
+        self.assertEqual((v.current,v.position),(0,2))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(v.fields["title"].get(),"First")
+        v.canvas.focus_force()
+        v.update()
+        with patch("tkinter.messagebox.askyesno",return_value=True):
+            v.canvas.event_generate("<Delete>")
+            v.update()
+        self.assertEqual([s["date"] for s in v.data[0]["status"]],["2025-03-11","2025-04-10"])
+        self.assertEqual(v.data[1]["title"],"Updated")
+        v.undo()
+        self.assertEqual(len(v.data[0]["status"]),3)
+        v.redo()
+        self.assertEqual(len(v.data[0]["status"]),2)
+        self.assertEqual(len(json.loads(path.read_bytes())[0]["status"]),2)
+
+    def test_empty_overview_without_existing_log(self):
+        v = self.open()
+        self.toggle()
+        self.assertEqual(v.column_keys,[None])
+        self.assertEqual(len(v.grid_rects),1)
+        self.click(v.grid_rects["",None])
+        self.assertEqual(v.fields["id"].get(),"1")
+        self.assertFalse(v.dirty())
+        self.assertFalse(list(self.root.glob("*.json")))
+        v.fields["title"].insert(0,"Only a title")
+        self.assertTrue(v.save_log())
+        self.assertEqual(v.column_keys,["",None])
+        self.assertEqual(len(v.cells["1",""]),1)
+        v.fields["journal"].value.set("Named")
+        self.assertTrue(v.save_log())
+        self.assertEqual(v.column_keys,["Named",None])
+        self.toggle()
+        self.assertIn("Named",[e.journal for e in v.events])
+
+
+    def test_find_and_click_after_scrolling_both_axes(self):
+        path = self.root/"wide.json"
+        data = [{"id":str(i),"journal":f"Journal {i:02d}","title":f"Paper {i:02d}",
+                 "date":f"2025-{i:02d}-01"} for i in range(1,13)]
+        data[0]["status"]=[{"name":"Stage "+str(i),"date":f"2025-01-{i:02d}"} for i in range(2,24)]
+        path.write_text(json.dumps(data),"utf8")
+        v = self.open()
+        self.toggle()
+        c = v.canvas
+        v.open_find()
+        for term, index in (("Stage 23",0),("Paper 12",11),("Stage 2",0),("Paper 09",8)):
+            v.query.set(term)
+            v.update()
+            self.assertEqual(v.current,index)
+            if term=="Stage 23":
+                self.assertEqual(v.kind,"Stage 23")
+            y = v.line_centers[v.current,v.position] - c.canvasy(0)
+            self.assertGreater(y,40)
+            self.assertLess(y,c.winfo_height())
+            left,_,right,_ = c.coords(v.selected)
+            self.assertGreaterEqual(left-c.canvasx(0),v.id_width)
+            self.assertLessEqual(right-c.canvasx(0),c.winfo_width())
+        v.close_find()
+        self.assertGreater(c.canvasx(0),0)
+        self.assertGreater(c.canvasy(0),0)
+        self.click_at(v.starts[8]+v.widths[8]-2,v.line_centers[8,0])
+        self.assertEqual((v.current,v.position),(8,0))
+        self.click_at(v.starts[7]+14,v.line_centers[8,0])
+        self.assertTrue(v.draft)
+        self.assertEqual((v.fields["id"].get(),v.fields["journal"].get()),("9","Journal 08"))
+        self.assertFalse(v.dirty())
+        self.click_at(c.canvasx(0)+20,v.line_centers[8,0])
+        self.assertTrue(v.draft)
+        self.assertEqual(v.fields["journal"].get(),"Journal 08")
+        self.assertFalse(self.errors)
+
+    def test_views_preserve_invalid_edits_and_unsaved_changes(self):
+        path = self.sample()
+        raw = path.read_bytes()
+        v = self.open()
+        self.toggle()
+        self.click_at(v.starts[0]+120,v.line_centers[0,1])
+        v.progress[1][1].value.set("2025-")
+        self.toggle()
+        self.assertEqual(v.progress[1][1].get(),"2025-")
+        self.assertEqual((v.current,v.position),(0,1))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.toggle()
+        self.assertEqual(v.progress[1][1].get(),"2025-")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        v.undo()
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        v.fields["journal"].value.set("Zebra")
+        self.click_at(v.starts[1]+135,v.line_centers[1,0])
+        self.assertEqual(v.column_keys,["Alpha","Beta","Zebra",None])
+        self.assertEqual(v.current,1)
+        self.assertEqual(v.fields["journal"].get(),"Beta")
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.assertEqual(path.read_bytes(),raw)
+        self.click_at(v.starts[2]+78,v.line_centers[0,1])
+        self.assertEqual(v.fields["journal"].get(),"Zebra")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.toggle()
+        self.assertEqual((v.current,v.position),(0,1))
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertTrue(v.save_log())
+        self.assertEqual(json.loads(path.read_bytes())[0]["journal"],"Zebra")
+        self.toggle()
+        self.assertEqual(self.outline(),self.app["TEAL"])
+
+    def test_view_specific_dimensions_survive_resize_and_refresh(self):
+        self.sample()
+        v = self.open()
+        v.manual_heights["1"]=124
+        v.manual_widths[v.months[0]]=320
+        v.id_width=102
+        v.redraw_position()
+        self.toggle()
+        self.assertNotEqual(v.id_width,102)
+        self.assertNotEqual(v.row_heights[0],124)
+        v.manual_heights["1"]=155
+        v.manual_widths["Alpha"]=300
+        v.redraw_position()
+        v.update()
+        self.assertEqual(v.widths[0],300)
+        self.assertLess(v.row_min[0],155)
+        self.click_at(v.starts[0]+297,v.row_edges[0]-3)
+        self.assertEqual((v.current,v.position),(0,2))
+        self.toggle()
+        self.assertEqual((v.widths[0],v.row_heights[0],v.id_width),(320,124,102))
+        self.toggle()
+        self.assertEqual((v.widths[0],v.row_heights[0]),(300,155))
+        v.refresh()
+        v.update()
+        self.assertTrue(v.overview)
+        self.assertFalse(v.manual_widths)
+        self.assertFalse(v.manual_heights)
+        self.assertFalse(v.stats.winfo_ismapped())
+
+    def test_overview_switch_shows_new_status_without_writing_until_save(self):
+        path = self.sample()
+        original = path.read_bytes()
+        v = self.open()
+        self.add_status("Under Review","2025-03-19")
+        self.toggle()
+        self.assertEqual((v.current,v.kind),(2,"外审中"))
+        self.assertEqual(v.cells["2","Alpha"][-1].date.isoformat()[:10],"2025-03-19")
+        self.assertEqual(self.outline(),self.app["UNSAVED"])
+        self.assertEqual(path.read_bytes(),original)
+        v.undo()
+        self.assertFalse(v.dirty())
+        self.assertEqual(len(v.cells["2","Alpha"]),1)
+        v.redo()
+        self.assertEqual(len(v.cells["2","Alpha"]),2)
+        self.assertTrue(v.save_log())
+        self.assertEqual(json.loads(path.read_bytes())[2]["status"][-1]["name"],"Under Review")
+        self.assertEqual(self.outline(),self.app["TEAL"])
+
+    def test_overview_auto_save_insert_and_change_journal(self):
+        path = self.sample()
+        v = self.open()
+        self.set_autosave(True)
+        self.toggle()
+        self.click(v.grid_rects["2","Beta"])
+        raw = path.read_bytes()
+        self.wait()
+        self.assertEqual(path.read_bytes(),raw)
+        v.fields["title"].insert(0,"Heat")
+        self.wait()
+        self.assertEqual(json.loads(path.read_bytes())[-1]["journal"],"Beta")
+        self.assertEqual(v.current,3)
+        v.fields["journal"].value.set("Coastal")
+        self.wait()
+        self.assertEqual(v.column_keys,["Alpha","Beta","Coastal",None])
+        self.assertEqual(v.current,3)
+        self.assertEqual(self.outline(),self.app["TEAL"])
+        self.assertEqual(json.loads(path.read_bytes())[-1]["journal"],"Coastal")
+        self.assertIn(("2","Beta"),v.grid_rects)
+
+    def test_header_menu_has_no_time_filters_in_overview(self):
+        from types import SimpleNamespace
+        self.log()
+        v = self.open()
+        event = SimpleNamespace(widget=v.canvas,x=100,y=12,x_root=120,y_root=50)
+        def names():
+            with patch.object(v.menu,"tk_popup"):
+                v.popup(event)
+            return [v.menu.entrycget(i,"label") for i in range(v.menu.index("end")+1)]
+        self.assertIn("Show empty columns",names())
+        self.toggle()
+        self.assertNotIn("Show empty columns",names())
+        self.assertNotIn("Compact empty columns",names())
+        self.assertIn("Export to Excel",names())
+        self.toggle()
+        self.assertIn("Compact empty columns",names())
+
+    def test_export_preserves_one_cell_per_pair_with_full_dates(self):
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            self.skipTest("optional Excel dependency unavailable")
+        path = self.sample()
+        initial = path.read_bytes()
+        v = self.open()
+        self.toggle()
+        self.click_at(v.starts[0]+110,v.line_centers[0,1])
+        v.fields["title"].value.set("Edited title")
+        output = self.root/"matrix.xlsx"
+        with patch("tkinter.filedialog.asksaveasfilename",return_value=str(output)) as save:
+            v.export()
+            self.assertEqual(save.call_args.kwargs["initialfile"],"Submissions_Overview.xlsx")
+        self.assertEqual(path.read_bytes(),initial)
+        book = load_workbook(output)
+        try:
+            sheet = book.active
+            self.assertEqual(sheet.title, "Overview Submissions")
+            self.assertEqual(sheet.freeze_panes,"B2")
+            self.assertEqual((sheet.max_row,sheet.max_column),(3,3))
+            self.assertEqual([c.value for c in sheet[1]],["Manuscript","Alpha","Beta"])
+            self.assertEqual(sheet["B2"].value.splitlines(),[
+                "2024-11-07  Submitted","2024-12-29  With Editor","2025-01-16  Rejected"])
+            self.assertIn("Edited title",sheet["B2"].comment.text)
+            self.assertEqual(sheet["B2"].hyperlink.target,"https://example.org/a")
+            self.assertEqual(sheet["C2"].value.splitlines()[-1],"2025-01-31  Under Review")
+            self.assertIsNone(sheet["C3"].value)
+        finally:
+            book.close()
+
+
 class LoggerTests(ViewerCase):
     def open(self):
         # Exercise the original immediate-write behavior with autosave explicitly on.
@@ -158,104 +571,6 @@ class LoggerTests(ViewerCase):
             checkbox.invoke()
         self.button(win,"Save").invoke()
         self.v.update()
-
-    def test_large_view_groups_article_and_journal_statuses_in_one_cell(self):
-        path = self.root / "overview.json"
-        path.write_text(json.dumps([
-            {"id":"1","journal":"Alpha","title":"Paper A","status":[
-                {"name":"submitted","date":"2026-01-02"},
-                {"name":"rejected","date":"2026-02-05"}]},
-            {"id":"1","journal":"Beta","title":"Paper A","status":[
-                {"name":"submitted","date":"2026-03-02"},
-                {"name":"Under Review","date":"2026-03-10"}]},
-            {"id":"2","journal":"Alpha","title":"Paper B","status":[
-                {"name":"submitted","date":"2026-04-02"}]},
-        ]), "utf8")
-        v = self.open()
-        v.mode.set(3)
-        v.draw(focus=0)
-        v.update()
-        self.assertEqual(v.stats["text"],"Overview")
-        self.assertEqual(v.view_toggle["text"],"Timeline")
-        self.assertEqual(v.months,["Alpha","Beta",""])
-        record_rects = {}
-        for event, rect in v.targets.values():
-            record_rects.setdefault(event.index,set()).add(rect)
-        self.assertEqual(len(record_rects),3)
-        self.assertTrue(all(len(rects)==1 for rects in record_rects.values()))
-        first_rect = next(iter(record_rects[0]))
-        self.assertEqual(sum(rect is first_rect for event,rect in v.targets.values()
-                             if event.index==0),2)
-        self.assertEqual(v.canvas.itemcget(first_rect,"fill"),
-                         self.app["muted"](self.app["COLORS"]["拒稿"][0]))
-        # Clicking blank space in a record card still selects that card.
-        fx,fy,fright,fbottom = v.canvas.coords(first_rect)
-        for event_name in ("<Motion>","<ButtonPress-1>","<ButtonRelease-1>"):
-            v.canvas.event_generate(event_name,
-                                    x=int((fx+fright)/2-v.canvas.canvasx(0)),
-                                    y=int((fy+fbottom)/2-v.canvas.canvasy(0)))
-        v.update()
-        self.assertEqual((v.current,v.kind),(0,"拒稿"))
-        # The Beta cell is clickable and the panel selects its status history.
-        beta = next(rect for event,rect in v.targets.values()
-                    if event.index==1 and event.kind=="外审中")
-        bx,by,_,_ = v.canvas.coords(beta)
-        for event_name in ("<Motion>","<ButtonPress-1>","<ButtonRelease-1>"):
-            v.canvas.event_generate(event_name, x=int(bx-v.canvas.canvasx(0)+18),
-                                    y=int(by-v.canvas.canvasy(0)+42))
-        v.update()
-        self.assertEqual((v.current,v.kind), (1,"外审中"))
-        self.assertEqual(v.fields["journal"].get(),"Beta")
-        self.assertEqual(v.progress[0][0].get(),"Submitted")
-        self.assertEqual(v.progress[1][0].get(),"Under Review")
-        # Search matches a status inside the grouped cell.
-        v.open_find()
-        v.query.set("under review")
-        self.assertEqual((v.current,v.kind), (1,"外审中"))
-        v.close_find()
-        # Empty journal column remains an insertion target.
-        blank = next(rect for rect,cell in v.empty_cells.items() if cell==["1",""])
-        self.click(blank)
-        self.assertTrue(v.draft)
-        self.assertEqual(v.fields["id"].get(),"1")
-        self.assertEqual(v.fields["journal"].get(),"")
-        # The text link returns to the last timeline view.
-        v.view_toggle.event_generate("<Button-1>")
-        v.update()
-        self.assertIn(v.mode.get(),(0,1,2))
-        self.assertNotEqual(v.stats["text"],"Overview")
-
-    def test_large_view_multiple_records_same_journal_use_same_cell(self):
-        path = self.root / "same.json"
-        path.write_text(json.dumps([
-            {"id":"1","journal":"Alpha","status":[{"name":"submitted","date":"2026-01-02"}]},
-            {"id":"1","journal":"Alpha","status":[{"name":"submitted","date":"2026-02-02"}]},
-        ]), "utf8")
-        v = self.open()
-        v.mode.set(3)
-        v.draw(focus=0)
-        v.update()
-        rects = {rect for event,rect in v.targets.values()}
-        self.assertEqual(len(rects),2)
-        self.assertEqual(len(v.cells[("1","Alpha")]),2)
-        self.assertEqual(v.column_slots,[1,1])
-        # Side-by-side is the default. Switching to stacked increases the row height.
-        side_height = v.row_heights[0]
-        v.options["horizontal_cards"] = False
-        v.draw(focus=0)
-        self.assertGreater(v.row_heights[0], side_height)
-
-    def test_large_view_keeps_current_timeline_mode_when_toggled(self):
-        self.log()
-        v = self.open()
-        v.mode.set(2)
-        v.draw(focus=0)
-        v.toggle_large_view()
-        self.assertEqual(v.mode.get(),3)
-        self.assertEqual(v.stats["text"],"Overview")
-        v.toggle_large_view()
-        self.assertEqual(v.mode.get(),2)
-        self.assertEqual(v.stats["text"],"Daily")
 
     def check_popup_colors(self, box, colors):
         box.tk.call("ttk::combobox::Post", str(box))
