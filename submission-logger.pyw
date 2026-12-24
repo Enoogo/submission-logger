@@ -1533,6 +1533,7 @@ class Viewer(tk.Tk):
     def reveal_selection(self):
         """Scroll just far enough to see the selection beyond the frozen headers."""
         c = self.canvas
+        c.update_idletasks()
         left, top, right, bottom = c.bbox(self.selected)
         pinned = self.options.get("pin_ids", True)
         header = "id_header" in c.gettags(self.selected)
@@ -1544,10 +1545,13 @@ class Viewer(tk.Tk):
             axes.append((left, right, c.canvasx(0), c.winfo_width(), self.region[2],
                          self.id_width if pinned else 0, c.xview_moveto))
         for start, end, origin, size, total, inset, move in axes:
-            if start < origin + inset or end-start > size-inset:
-                move((start-inset)/total)
-            elif end > origin + size:
-                move((end-size)/total)
+            visible_start = origin + inset
+            visible_end = origin + size
+            if start < visible_start:
+                move(max(0,(start-inset)/total))
+            elif end > visible_end:
+                move(max(0,(end-size)/total))
+        c.update_idletasks()
 
     def open_at_corner(self):
         """Align the viewport with the record area, excluding the insertion margins."""
@@ -2000,7 +2004,29 @@ class Viewer(tk.Tk):
                 c.create_line(edge,c.canvasy(0),edge,c.canvasy(c.winfo_height()),
                               fill=TEAL,width=2,tags="resize_line",state="disabled")
             return "break"
-        for tag in self.canvas.gettags("current"):
+        current_tags = self.canvas.gettags("current")
+        if self.mode.get() == 3:
+            large_tags = [tag for tag in current_tags if tag in self.targets]
+            if large_tags:
+                candidates = [self.targets[tag][0] for tag in large_tags]
+                if self.canvas.type("current") == "rectangle" and len(candidates) > 1:
+                    top = self.canvas.coords("current")[1]
+                    y = self.canvas.canvasy(event.y)
+                    target = min(candidates,
+                                 key=lambda item: abs((top+18+item.position*24)-y))
+                else:
+                    target = candidates[0]
+                matches = [pair for pair in self.targets.values()
+                           if pair[0].index == target.index]
+                same = [p for p in matches if p[0].kind == target.kind
+                        and p[0].date == target.date]
+                if self.leave():
+                    self.show(*next((p for p in same if p[0].position == target.position),
+                                    (same or matches)[0]))
+                    self.canvas.focus_set()
+                    self.delete_target = self.selected
+                return
+        for tag in current_tags:
             if tag in self.targets:
                 target = self.targets[tag][0]
                 if self.leave():
@@ -2689,6 +2715,10 @@ class Viewer(tk.Tk):
                         tag = f"large{len(cards)}"
                         self.targets[tag] = (event,rect)
                         cards.append((event,rect))
+                        # The whole record card is clickable, including its
+                        # blank area. Text items keep the same tag so a click
+                        # on a particular status still selects that status.
+                        c.addtag_withtag(tag,rect)
                         bg,fg = self.status_colors(event.kind)
                         stamp = event.date.strftime("%m.%d")
                         label_text = f"{stamp}  {status_label(event.kind)}"

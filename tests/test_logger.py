@@ -188,6 +188,14 @@ class LoggerTests(ViewerCase):
                              if event.index==0),2)
         self.assertEqual(v.canvas.itemcget(first_rect,"fill"),
                          self.app["muted"](self.app["COLORS"]["拒稿"][0]))
+        # Clicking blank space in a record card still selects that card.
+        fx,fy,fright,fbottom = v.canvas.coords(first_rect)
+        for event_name in ("<Motion>","<ButtonPress-1>","<ButtonRelease-1>"):
+            v.canvas.event_generate(event_name,
+                                    x=int((fx+fright)/2-v.canvas.canvasx(0)),
+                                    y=int((fy+fbottom)/2-v.canvas.canvasy(0)))
+        v.update()
+        self.assertEqual((v.current,v.kind),(0,"拒稿"))
         # The Beta cell is clickable and the panel selects its status history.
         beta = next(rect for event,rect in v.targets.values()
                     if event.index==1 and event.kind=="外审中")
