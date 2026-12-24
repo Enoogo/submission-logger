@@ -10,7 +10,7 @@ Read **#1** from left to right. The author submitted the paper on January 6 and 
 
 **Row #3 shows how to spot a submission still in progress.** The first journal rejected the paper in April, so both cards for that submission have a pale, almost white tint. The May submission to another journal keeps its original blue.
 
-[Get started](#start-on-windows) · [Search](#find-a-submission) · [Save, undo and redo](#saving-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Enter hex colors](#enter-hex-colors) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
+[Get started](#start-on-windows) · [Search](#find-a-submission) · [Save, undo and redo](#saving-undo-and-redo) · [Record a submission](#record-a-submission) · [Multiple submissions](#multiple-submissions) · [Add a status](#add-a-status) · [Manage statuses](#manage-statuses) · [Enter hex colors](#enter-hex-colors) · [Overview view](#overview-view) · [Keyboard shortcuts](#navigate-the-timeline) · [JSON format](#json-format)
 
 ## Start on Windows
 
@@ -214,6 +214,22 @@ Use the **Field** and **Value** row below the status rows for details such as a 
 Use unique names. A name such as *Editor* is available on other submissions without copying the value. Click **Remove** to drop the field from the current submission. Drag the horizontal divider upward to see more rows.
 
 ![Editor with Manuscript No. and Editor fields and a blank row underneath](Picture/04-fields-en.png)
+
+## Overview view
+
+Click the **Overview** text to the right of Daily, Monthly or Yearly. This view switches from a date timeline to an **article × journal** table.
+
+![Overview view with manuscripts as rows and journals as columns. All statuses for one article and journal stay in one cell.](Picture/30-overview-en.png)
+
+| Direction | Meaning |
+| --- | --- |
+| Rows | Manuscript IDs, one article per row |
+| Columns | Journals |
+| Cells | One submission record with every dated status shown inside the cell |
+
+The same cell can show Submitted, Under Review, Revision, Rejected and other statuses together. Click a status line to select that status in the editor. If one article has multiple independent records for the same journal, the cards follow the **Cards in a cell** setting.
+
+The link changes to **Timeline** in this view. Click it to return to the last Daily, Monthly or Yearly view. The blank journal column remains available for adding another journal.
 
 ## Navigate the timeline
 

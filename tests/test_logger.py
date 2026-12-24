@@ -159,6 +159,96 @@ class LoggerTests(ViewerCase):
         self.button(win,"Save").invoke()
         self.v.update()
 
+    def test_large_view_groups_article_and_journal_statuses_in_one_cell(self):
+        path = self.root / "overview.json"
+        path.write_text(json.dumps([
+            {"id":"1","journal":"Alpha","title":"Paper A","status":[
+                {"name":"submitted","date":"2026-01-02"},
+                {"name":"rejected","date":"2026-02-05"}]},
+            {"id":"1","journal":"Beta","title":"Paper A","status":[
+                {"name":"submitted","date":"2026-03-02"},
+                {"name":"Under Review","date":"2026-03-10"}]},
+            {"id":"2","journal":"Alpha","title":"Paper B","status":[
+                {"name":"submitted","date":"2026-04-02"}]},
+        ]), "utf8")
+        v = self.open()
+        v.mode.set(3)
+        v.draw(focus=0)
+        v.update()
+        self.assertEqual(v.stats["text"],"Overview")
+        self.assertEqual(v.view_toggle["text"],"Timeline")
+        self.assertEqual(v.months,["Alpha","Beta",""])
+        record_rects = {}
+        for event, rect in v.targets.values():
+            record_rects.setdefault(event.index,set()).add(rect)
+        self.assertEqual(len(record_rects),3)
+        self.assertTrue(all(len(rects)==1 for rects in record_rects.values()))
+        first_rect = next(iter(record_rects[0]))
+        self.assertEqual(sum(rect is first_rect for event,rect in v.targets.values()
+                             if event.index==0),2)
+        self.assertEqual(v.canvas.itemcget(first_rect,"fill"),
+                         self.app["muted"](self.app["COLORS"]["拒稿"][0]))
+        # The Beta cell is clickable and the panel selects its status history.
+        beta = next(rect for event,rect in v.targets.values()
+                    if event.index==1 and event.kind=="外审中")
+        bx,by,_,_ = v.canvas.coords(beta)
+        for event_name in ("<Motion>","<ButtonPress-1>","<ButtonRelease-1>"):
+            v.canvas.event_generate(event_name, x=int(bx-v.canvas.canvasx(0)+18),
+                                    y=int(by-v.canvas.canvasy(0)+42))
+        v.update()
+        self.assertEqual((v.current,v.kind), (1,"外审中"))
+        self.assertEqual(v.fields["journal"].get(),"Beta")
+        self.assertEqual(v.progress[0][0].get(),"Submitted")
+        self.assertEqual(v.progress[1][0].get(),"Under Review")
+        # Search matches a status inside the grouped cell.
+        v.open_find()
+        v.query.set("under review")
+        self.assertEqual((v.current,v.kind), (1,"外审中"))
+        v.close_find()
+        # Empty journal column remains an insertion target.
+        blank = next(rect for rect,cell in v.empty_cells.items() if cell==["1",""])
+        self.click(blank)
+        self.assertTrue(v.draft)
+        self.assertEqual(v.fields["id"].get(),"1")
+        self.assertEqual(v.fields["journal"].get(),"")
+        # The text link returns to the last timeline view.
+        v.view_toggle.event_generate("<Button-1>")
+        v.update()
+        self.assertIn(v.mode.get(),(0,1,2))
+        self.assertNotEqual(v.stats["text"],"Overview")
+
+    def test_large_view_multiple_records_same_journal_use_same_cell(self):
+        path = self.root / "same.json"
+        path.write_text(json.dumps([
+            {"id":"1","journal":"Alpha","status":[{"name":"submitted","date":"2026-01-02"}]},
+            {"id":"1","journal":"Alpha","status":[{"name":"submitted","date":"2026-02-02"}]},
+        ]), "utf8")
+        v = self.open()
+        v.mode.set(3)
+        v.draw(focus=0)
+        v.update()
+        rects = {rect for event,rect in v.targets.values()}
+        self.assertEqual(len(rects),2)
+        self.assertEqual(len(v.cells[("1","Alpha")]),2)
+        self.assertEqual(v.column_slots,[1,1])
+        # Side-by-side is the default. Switching to stacked increases the row height.
+        side_height = v.row_heights[0]
+        v.options["horizontal_cards"] = False
+        v.draw(focus=0)
+        self.assertGreater(v.row_heights[0], side_height)
+
+    def test_large_view_keeps_current_timeline_mode_when_toggled(self):
+        self.log()
+        v = self.open()
+        v.mode.set(2)
+        v.draw(focus=0)
+        v.toggle_large_view()
+        self.assertEqual(v.mode.get(),3)
+        self.assertEqual(v.stats["text"],"Overview")
+        v.toggle_large_view()
+        self.assertEqual(v.mode.get(),2)
+        self.assertEqual(v.stats["text"],"Daily")
+
     def check_popup_colors(self, box, colors):
         box.tk.call("ttk::combobox::Post", str(box))
         try:

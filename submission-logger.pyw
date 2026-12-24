@@ -49,6 +49,10 @@ TRANSLATIONS = {
     '请同时填写状态名称和日期。': 'Enter both the status name and its date.',
     '无法保存状态选项': 'Could not save status choices',
     '状态管理': 'Manage statuses',
+    '大视图': 'Overview',
+    '时间轴': 'Timeline',
+    '文章': 'Manuscript',
+    '新期刊': 'New journal',
     '下拉选项顺序': 'Dropdown order',
     '上移': 'Move up',
     '下移': 'Move down',
@@ -220,7 +224,7 @@ def timeline(events, mode, show_empty=True):
 
 
 VIEWS = ("年","月","日")
-EXPORT_NAMES = ("Yearly", "Monthly", "Daily")
+EXPORT_NAMES = ("Yearly", "Monthly", "Daily", "Overview")
 EVENT_NAMES = {"投稿":"Submitted", "外审中":"Under Review", "返修中":"Revision",
                "大修":"Major Revision", "小修":"Minor Revision", "录用":"Accepted", "拒稿":"Rejected"}
 CHINESE_NAMES = {"投稿":"已提交", "录用":"已录用", "拒稿":"已拒稿"}
@@ -1261,7 +1265,7 @@ class Viewer(tk.Tk):
         global EN
         EN = self.options.get("language","en") != "zh"
         state = self.options.get("session",{}) if self.options.get("remember",True) else {}
-        if not isinstance(state,dict) or state.get("mode") not in (0,1,2):
+        if not isinstance(state,dict) or state.get("mode") not in (0,1,2,3):
             state = {}
         self.normal_geometry = state.get("geometry","1080x640")
         self.restore_geometry()
@@ -1305,6 +1309,10 @@ class Viewer(tk.Tk):
         self.stats = tk.Label(top, bg=BG, font=(FONT,10), fg="black",cursor="hand2",width=10,anchor="w")
         self.stats.bind("<Button-1>",self.next_view)
         self.stats.pack(side="left", padx=4)
+        self.view_toggle = tk.Label(top, bg=BG, font=(FONT,10), fg="#526477",
+                                    cursor="hand2", width=12, anchor="w")
+        self.view_toggle.bind("<Button-1>",self.toggle_large_view)
+        self.view_toggle.pack(side="left", padx=4)
         self.menu = tk.Menu(self,tearoff=False)
 
         self.bind("<Button-3>",self.popup)
@@ -1471,6 +1479,15 @@ class Viewer(tk.Tk):
                     continue
                 terms = [kind, CHINESE_NAMES.get(kind,kind), EVENT_NAMES.get(kind,kind),
                          date.strftime("%Y-%m-%d"), date.strftime("%Y.%m.%d")]
+                matched_position = None
+                for position, item in enumerate(self.data[index].get("status",())):
+                    item_kind = status_kind(item["name"])
+                    status_terms = (item["name"], status_label(item_kind),
+                                    EVENT_NAMES.get(item_kind,item_kind),
+                                    CHINESE_NAMES.get(item_kind,item_kind), item["date"])
+                    if any(query in text.casefold() for text in status_terms):
+                        matched_position = position
+                    terms.extend(status_terms)
                 if kind == "投稿":
                     terms.append("#"+ident)
                     for key, value in self.data[index].items():
@@ -1479,7 +1496,12 @@ class Viewer(tk.Tk):
                         if key not in KEYS:
                             terms.append(key)
                 if any(query in text.casefold() for text in terms):
-                    hits[index] = (row, rect)
+                    target = (row,rect)
+                    if matched_position is not None:
+                        target = next((pair for pair in self.targets.values()
+                                       if pair[0].index == index and pair[0].position == matched_position),
+                                      target)
+                    hits[index] = target
         self.matches = list(hits.values())
         self.update_match_count()
 
@@ -1684,6 +1706,10 @@ class Viewer(tk.Tk):
                                                     else self.canvas.canvasy(event.y)) < 40
 
     def apply_defaults(self):
+        if self.mode.get() == 3:
+            self.empty.set(False)
+            self.compact.set(False)
+            return
         show, compact = self.options["views"][VIEWS[self.mode.get()]]
         self.empty.set(show)
         self.compact.set(compact)
@@ -1741,6 +1767,11 @@ class Viewer(tk.Tk):
     def update_period(self):
         if not self.starts:
             return
+        if self.mode.get() == 3:
+            text = "All" if EN else "全部"
+            if self.period["text"] != text:
+                self.period.config(text=text)
+            return
         label = self.months[self.left_index()]
         text = label[:4]+"年"
         if self.by_month and len(label)>=7:
@@ -1756,6 +1787,8 @@ class Viewer(tk.Tk):
         self.update_period()
 
     def toggle_period(self,event=None):
+        if self.mode.get() == 3:
+            return "break"
         self.by_month = not self.by_month
         if self.starts and self.mode.get()==2:
             self.redraw_position()
@@ -1793,11 +1826,14 @@ class Viewer(tk.Tk):
         ident = cell[0] if cell else ""
         number = max((int(x) for x in self.ids if x.isdecimal()),default=0)+1
         self.defaults = {"id":ident or str(number)}
+        if self.mode.get() == 3 and cell and cell[1]:
+            self.defaults["journal"] = cell[1]
         self.draft = True
         self.kind = "投稿"
         self.position = 0
         self.select_draft()
         self.fill()
+        self.default_submission()
         self.fields["journal"].focus_set()
 
     @staticmethod
@@ -1826,8 +1862,21 @@ class Viewer(tk.Tk):
         self.reveal_selection()
 
     def next_view(self,event=None):
-        self.mode.set((self.mode.get()+1)%3)
+        if self.mode.get() == 3:
+            self.mode.set(getattr(self,"last_timeline_mode",1))
+        else:
+            self.mode.set((self.mode.get()+1)%3)
         self.switch()
+        return "break"
+
+    def toggle_large_view(self,event=None):
+        if self.mode.get() == 3:
+            self.mode.set(getattr(self,"last_timeline_mode",1))
+        else:
+            self.last_timeline_mode = self.mode.get()
+            self.mode.set(3)
+        self.draw(focus=self.current,preserve=True)
+        self.reveal_selection()
         return "break"
 
     def refresh(self):
@@ -2241,6 +2290,8 @@ class Viewer(tk.Tk):
         from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
         from openpyxl.utils import get_column_letter
         from openpyxl.comments import Comment
+        if self.mode.get() == 3:
+            return self.write_large_excel(path)
         if sum(self.column_slots)>16383:
             raise ValueError(tr("超过 Excel 列数限制，请隐藏空列或切换视图"))
         wb=Workbook()
@@ -2301,6 +2352,69 @@ class Viewer(tk.Tk):
                             ws.merge_cells(start_row=row+k,end_row=row+k,start_column=start,end_column=end)
                     j += span
             row+=height
+        with tempfile.NamedTemporaryFile(dir=path.parent,suffix=".xlsx",delete=False) as f:
+            tmp=Path(f.name)
+        try:
+            wb.save(tmp)
+            os.replace(tmp,path)
+        finally:
+            tmp.unlink(missing_ok=True)
+            wb.close()
+
+    def write_large_excel(self,path):
+        from openpyxl import Workbook
+        from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
+        from openpyxl.comments import Comment
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Overview Submissions"
+        ws.sheet_view.showGridLines = False
+        line = Side(style="thin",color="FFD9E3ED")
+        border = Border(left=line,right=line,top=line,bottom=line)
+        def put(i,j,text,bg="#FFFFFF",fg=INK,bold=False):
+            cell=ws.cell(i,j,text or None)
+            cell.fill=PatternFill("solid",fgColor="FF"+bg[1:].upper())
+            cell.font=Font(name=FONT,size=10,bold=bold,color="FF"+fg[1:].upper())
+            cell.border=border
+            cell.alignment=Alignment(horizontal="left",vertical="top",wrap_text=True)
+            return cell
+        ws.column_dimensions["A"].width=14
+        put(1,1,"Manuscript ID","#DFE9EF",bold=True)
+        for j,label in enumerate(self.months,2):
+            ws.column_dimensions[get_column_letter(j)].width=30
+            put(1,j,label or ("New journal" if EN else "新期刊"),"#DFE9EF",bold=True)
+        groups={}
+        for index, record in enumerate(self.data):
+            groups.setdefault((record["id"],record["journal"]),[]).append(index)
+        row=2
+        for ident in self.ids:
+            put(row,1,"#"+ident,"#F1F5F8",bold=True)
+            for j,journal in enumerate(self.months,2):
+                indices=groups.get((ident,journal),[])
+                if not indices:
+                    put(row,j,"")
+                    continue
+                chunks=[]
+                last=None
+                for index in indices:
+                    record=self.data[index]
+                    lines=[]
+                    for item in record["status"]:
+                        kind=status_kind(item["name"])
+                        lines.append(f"{item['date'][5:]}  {status_label(kind)}")
+                    chunks.append("\n".join(lines))
+                    last=Event(datetime.fromisoformat(record["status"][-1]["date"]),
+                               status_kind(record["status"][-1]["name"]),ident,journal,
+                               record["title"],record.get("url",""),len(record["status"])-1,index)
+                bg,fg=self.event_colors(last)
+                cell=put(row,j,"\n\n".join(chunks),bg,fg,bold=True)
+                cell.comment=Comment("\n\n".join(self.data[i].get("title","") for i in indices),
+                                     "Submissions")
+                if last.url:
+                    cell.hyperlink=last.url
+            ws.row_dimensions[row].height=90
+            row += 1
         with tempfile.NamedTemporaryFile(dir=path.parent,suffix=".xlsx",delete=False) as f:
             tmp=Path(f.name)
         try:
@@ -2442,7 +2556,175 @@ class Viewer(tk.Tk):
                 hi = mid
         return caption[:lo].rstrip()+"…"
 
+    def draw_large(self, focus=None, preserve=False):
+        """Draw one cell per manuscript and journal, with all statuses inside it."""
+        c = self.canvas
+        self.delete_target = None
+        self.drag = self.row_drag = None
+        c.delete("all")
+        self.targets = {}
+        self.empty_cells = {}
+        counts = (len(self.ids), len(self.data),
+                  len({d["journal"] for d in self.data if d["journal"].strip()}))
+        summary = ("   /   ".join(f"{n} {word}"+("s" if n != 1 else "")
+                                 for n,word in zip(counts,("manuscript","submission","journal")))
+                   if EN else "{} 篇稿件    /    {} 次投稿    /    {} 家期刊".format(*counts))
+        caption = f"{summary}  ·  {self.path}" if self.path else summary
+        if getattr(self,"caption",None) != caption:
+            self.caption = caption
+            self.title(caption)
+        self.period.config(text="All" if EN else "全部")
+        self.stats.config(text=tr("大视图"))
+        self.view_toggle.config(text=tr("时间轴"))
+
+        journals = sorted({d["journal"] for d in self.data if d["journal"].strip()},
+                          key=str.casefold)
+        if "" in {d["journal"] for d in self.data}:
+            journals.append("")
+        elif not journals:
+            journals.append("")
+        else:
+            journals.append("")
+        self.months = journals
+        self.cells = {}
+        for index, record in enumerate(self.data):
+            journal = record["journal"]
+            statuses = []
+            for position, item in enumerate(record["status"]):
+                statuses.append(Event(datetime.fromisoformat(item["date"]),
+                                      status_kind(item["name"]), record["id"],
+                                      journal, record["title"], record.get("url",""),
+                                      position, index))
+            self.cells.setdefault((record["id"],journal), []).append(statuses)
+        self.occupied = {journal for ident,journal in self.cells}
+        self.column_slots = [1] * len(self.months)
+        columns, total = [], self.id_width
+        for label in self.months:
+            width = self.manual_widths.get(label, 230)
+            columns.append((total,width))
+            total += width
+        self.total = total
+        self.starts = [x for x,w in columns]
+        self.widths = [w for x,w in columns]
+        self.pin_offset = (0,0)
+        c.create_rectangle(self.id_width,0,total,40,fill="#dfe9ef",outline="",tags="date_header")
+        c.create_rectangle(0,0,self.id_width,40,fill="#dfe9ef",outline="",tags="corner")
+        c.create_text(self.id_width/2,20,text=tr("文章"),tags="corner",
+                      fill=INK,font=(FONT,10,"bold"))
+        c.create_line(self.id_width,0,self.id_width,40,fill="#a7becb",tags="corner")
+        for (x,w),label in zip(columns,self.months):
+            tags = ("date_header","insert_column") if label == self.months[-1] else ("date_header",)
+            c.create_rectangle(x,0,x+w,40,fill="#dfe9ef",outline="",tags=tags)
+            c.create_line(x+w-1,0,x+w-1,40,fill="#a7becb",tags=tags)
+            text = label or tr("新期刊")
+            c.create_text(x+w/2,20,text=text,tags=tags,fill=INK,
+                          font=(FONT,10,"bold"),width=w-12)
+
+        cards, y = [], 40
+        self.row_keys = self.ids + [""]
+        self.row_edges, self.row_heights, self.row_min = [], [], []
+        horizontal = self.options.get("horizontal_cards", True)
+        for ident in self.row_keys:
+            groups = [self.cells.get((ident,label), []) for label in self.months]
+            def card_height(history):
+                return max(92, 25*len(history)+28)
+            if horizontal:
+                height = max([max((card_height(h) for h in group), default=92)
+                              for group in groups] or [92])
+            else:
+                height = max([sum(card_height(h) for h in group) or 92
+                              for group in groups] or [92])
+            height = max(height, self.manual_heights.get(ident, height))
+            self.row_edges.append(y+height)
+            self.row_heights.append(height)
+            self.row_min.append(height)
+            if ident:
+                c.create_rectangle(0,y,self.id_width,y+height,fill="#f5f9fc",
+                                   outline="#e1e9ef",tags="id_header")
+                c.create_text(self.id_width/2,y+height/2,text="#"+ident,
+                              tags="id_header",fill=INK,font=(FONT,13,"bold"))
+            else:
+                self.plus_rect = c.create_rectangle(0,y,self.id_width,y+height,
+                    fill="#f5f9fc",outline="#e1e9ef",tags=("empty","id_header","insert_row"))
+                c.create_text(self.id_width/2,y+height/2,text="＋",
+                              tags=("id_header","insert_row","plus_text"),fill=TEAL,
+                              font=(FONT,16),state="disabled")
+            c.create_line(0,y+height-1,self.id_width,y+height-1,fill="#b5c8d2",
+                          tags=("id_header","insert_row") if not ident else "id_header")
+            for col,(x,w) in enumerate(columns):
+                label = self.months[col]
+                group = groups[col]
+                cell_rect = c.create_rectangle(x,y,x+w,y+height,outline="#e1e9ef",
+                    fill="white" if ident else "#f5f9fc",
+                    tags=("empty","row:"+ident) if not group else "occupied")
+                if not group:
+                    self.empty_cells[cell_rect] = [ident,label]
+                    if not ident:
+                        c.addtag_withtag("insert_row",cell_rect)
+                    if col == len(columns)-1:
+                        c.addtag_withtag("insert_column",cell_rect)
+                    continue
+                offset = 0
+                for n,history in enumerate(group):
+                    ch = card_height(history)
+                    if horizontal:
+                        left = x + n*w//len(group)
+                        right = x + (n+1)*w//len(group)
+                        top = y
+                        bottom = y+height
+                        if n:
+                            c.create_line(left,y,left,y+height,fill="#d9e3ea")
+                    else:
+                        left,right = x,x+w
+                        top = y+offset
+                        bottom = top+ch
+                        offset += ch
+                        if n:
+                            c.create_line(x,top,x+w,top,fill="#d9e3ea")
+                    latest = history[-1]
+                    fill, _ = self.event_colors(latest)
+                    rect = c.create_rectangle(*self.card_bounds(left,top,right,bottom),
+                                              fill=fill,outline="",tags=())
+                    for event in history:
+                        tag = f"large{len(cards)}"
+                        self.targets[tag] = (event,rect)
+                        cards.append((event,rect))
+                        bg,fg = self.status_colors(event.kind)
+                        stamp = event.date.strftime("%m.%d")
+                        label_text = f"{stamp}  {status_label(event.kind)}"
+                        yy = top + 18 + event.position*24
+                        c.create_text(left+12,yy,text=self.fit_caption(label_text,right-left-24),
+                                      fill=fg,anchor="w",font=self.card_font,tags=tag)
+                    c.create_text(left+12,top+18+24*len(history),
+                                  text=self.fit_caption(latest.journal,right-left-24),
+                                  fill=INK,anchor="w",font=("Segoe UI",9),
+                                  tags=f"large_meta{len(cards)}")
+            y += height
+        for tag in ("id_header","date_header","corner"):
+            c.tag_raise(tag)
+        self.grid_height = y
+        self.fit_scrollregion()
+        self.sync_headers()
+        self.update_period()
+        self.selected = None
+        self.update_matches()
+        if not cards:
+            self.new_record()
+            return
+        targets = [p for p in cards if p[0].index == focus]
+        row, rect = next((p for p in targets
+                          if p[0].position == self.position and p[0].kind == self.kind),
+                         targets[0] if targets else max(cards,key=lambda p:p[0].date))
+        self.show(row,rect,preserve)
+        if not preserve:
+            self.canvas.xview_moveto(0)
+            self.canvas.yview_moveto(0)
+        self.view_cache.clear()
+
     def draw(self, event=None, focus=None, preserve=False):
+        if self.mode.get() == 3:
+            self.draw_large(focus,preserve)
+            return
         c = self.canvas
         self.delete_target = None
         self.drag=self.row_drag=None
@@ -2460,6 +2742,7 @@ class Viewer(tk.Tk):
             self.caption=caption
             self.title(caption)
         self.stats.config(text=tr(VIEWS[mode]+"视图"))
+        self.view_toggle.config(text=tr("大视图"))
         cache_key=(mode,self.empty.get())
         if cache_key not in self.view_cache:
             fmt=FORMATS[mode]
